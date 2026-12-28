@@ -1,5 +1,12 @@
 # FluidScale (`fluidscale-rs`) v0.2.0
 
+<p align="center">
+  <strong>简体中文</strong> ·
+  <a href="docs/README.zh-TW.md">繁體中文</a> ·
+  <a href="docs/README.en.md">English</a> ·
+  <a href="docs/README.ja.md">日本語</a>
+</p>
+
 [![Windows CI](https://github.com/yhc904444-eng/fluidscale-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/yhc904444-eng/fluidscale-rs/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/yhc904444-eng/fluidscale-rs)](https://github.com/yhc904444-eng/fluidscale-rs/releases/latest)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0_(No_Claude)-orange.svg)](LICENSE)
@@ -7,6 +14,16 @@
 基于 **Rust + eframe/egui + wgpu (DX12 / Vulkan) + WGSL Compute Shader + Win32** 构建的净室原创（Clean-Room）Windows 屏幕空间超分与帧生成桌面应用。
 
 无需注入游戏进程，兼容反作弊；通过 `WDA_EXCLUDEFROMCAPTURE` + 置顶穿透覆盖层对窗口化 / 无边框游戏进行实时画质放大与丝滑补帧。内置 **简体中文 / 繁體中文 / English / 日本語** 4 套完整语言包，可在界面左下角一键即时切换。
+
+---
+
+## 多语言简介 / Multilingual Overview
+
+- **English** ([Full English README](docs/README.en.md)): Clean-room Windows screen-space upscaling & frame-generation desktop app written in Rust + wgpu (DX12/Vulkan) + WGSL compute shaders. Anti-cheat friendly with zero game injection (`WDA_EXCLUDEFROMCAPTURE` click-through overlay), featuring 16×16 static tile-skipping IndirectDispatch, RenderGraph VRAM aliasing, Huber/Kalman + PI-PLL frame pacing, motion-gated HUD/crosshair anti-jello protection, a 4-scene live GPU A/B lab, and built-in **Simplified Chinese / Traditional Chinese / English / Japanese** UI packs. Licensed under **MIT + NO CLAUDE (MITNC-1.0)**.
+- **日本語** ([日本語 README 全文](docs/README.ja.md)): Rust + wgpu（DX12 / Vulkan）+ WGSL コンピュートシェーダーでゼロから開発した Windows 向け画面空間アップスケーリング＆フレーム生成デスクトップアプリです。ゲームへの DLL 注入を行わないためアンチチートと高い互換性を持ち、16×16 静止タイルスキップ（IndirectDispatch）、RenderGraph VRAM 共有圧縮、Huber/Kalman＋PI-PLL フレームペーシング、UI・照準ゼリー歪み防止、4 シーン対応リアルタイム比較ラボ、および **簡体字中国語・繁体字中国語・英語・日本語** の 4 言語 UI パックを搭載しています。ライセンスは **MIT + NO CLAUDE（MITNC-1.0）** です。
+- **繁體中文** ([繁體中文完整說明](docs/README.zh-TW.md)): 採用 Rust + wgpu（DX12 / Vulkan）+ WGSL Compute Shader 淨室原創打造的 Windows 螢幕空間超分與補幀桌面應用。不注入遊戲程序、相容各類反作弊，整合 16×16 靜止塊跳過 IndirectDispatch、RenderGraph 顯存複用壓縮、Huber/Kalman + PI-PLL 幀節奏平滑、HUD / 準星防果凍保護與 4 場景即時 GPU 對比實驗室，內建 **簡體中文 / 繁體中文 / English / 日本語** 四套語言包。採用 **MIT + NO CLAUDE（MITNC-1.0）** 授權協議。
+
+---
 
 ## 直接下载使用（Windows x64 便携版）
 
@@ -17,7 +34,7 @@
 
 ### 使用须知
 - **运行环境**：Windows 10 / 11 (x64)，支持 DirectX 12 或 Vulkan 的显卡驱动（NVIDIA / AMD / Intel 均可）。
-- **首次运行 SmartScreen 提示**：开源/源码可用便携包未购买付费代码签名证书，首次双击若弹出“Windows 已保护你的电脑”，点击 **“更多信息” → “仍要运行”** 即可。
+- **首次运行 SmartScreen 提示**：源码可用便携包未购买付费代码签名证书，首次双击若弹出“Windows 已保护你的电脑”，点击 **“更多信息” → “仍要运行”** 即可。
 - **配置保存位置**：默认保存在程序同目录 `config.toml`（方便绿色便携拷贝）；若解压至 `C:\Program Files` 等只读目录，会自动回退保存到 `%APPDATA%\FluidScale\config.toml`。
 - **多语言与字体支持**：内置 `zh-CN`（简体中文）、`zh-TW`（繁體中文）、`en`（English）、`ja`（日本語）四套编译期校验语言包（源码位于 [`locales/`](locales/)），按当前语言自动优先匹配 Windows 原生字体（微软雅黑 / 微軟正黑體 / Yu Gothic / Segoe UI）并启用跨语种回退；如需自定义翻译，可在程序同目录创建 `locales/<code>.toml` 覆盖对应语言包。
 
