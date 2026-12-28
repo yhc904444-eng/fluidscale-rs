@@ -5,6 +5,9 @@ use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
+    /// UI language code: "zh-CN" | "zh-TW" | "en" | "ja"
+    #[serde(default = "default_language")]
+    pub language: String,
     pub gpu: GpuConfig,
     pub upscaling: UpscalingConfig,
     pub frame_gen: FrameGenConfig,
@@ -14,6 +17,10 @@ pub struct AppConfig {
     pub capture: CaptureConfig,
     #[serde(default)]
     pub profiles: Vec<GameProfile>,
+}
+
+fn default_language() -> String {
+    "zh-CN".into()
 }
 
 fn default_aspect_mode() -> String {
@@ -113,6 +120,7 @@ pub struct GameProfile {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            language: default_language(),
             gpu: GpuConfig {
                 backend: "auto".into(),
                 preferred_adapter: String::new(),
@@ -283,9 +291,11 @@ impl AppConfig {
                 self.capture.present_mode = "fifo".into();
             }
             _ => {
+                let saved_lang = self.language.clone();
                 let saved_profiles = self.profiles.clone();
                 let saved_adapter = self.gpu.preferred_adapter.clone();
                 *self = Self::default();
+                self.language = saved_lang;
                 if !saved_profiles.is_empty() {
                     self.profiles = saved_profiles;
                 }
@@ -351,8 +361,10 @@ mod tests {
         assert_eq!(cfg.upscaling.algorithm, "lanczos");
         cfg.apply_preset("eco");
         assert!(cfg.gpu.base_flow_scale <= 0.41);
+        cfg.language = "ja".into();
         cfg.apply_preset("reset");
         assert_eq!(cfg.profiles.len(), 2, "reset must preserve custom user profiles");
+        assert_eq!(cfg.language, "ja", "reset must preserve selected UI language");
         assert!(cfg.preserve_aspect_ratio());
     }
 

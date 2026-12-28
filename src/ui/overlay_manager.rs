@@ -6,6 +6,7 @@
 //! shutdown on Stop or App exit.
 
 use crate::config::AppConfig;
+use crate::i18n::{fmt1, fmt2, LocaleStrings};
 use crate::platform::win32::get_foreground_window_info;
 use anyhow::{anyhow, Result};
 use std::path::{Path, PathBuf};
@@ -84,6 +85,7 @@ impl OverlayManager {
         cfg: &AppConfig,
         cfg_path: &Path,
         explicit_target: Option<String>,
+        loc: &LocaleStrings,
     ) -> Result<String> {
         self.stop();
         cfg.save(cfg_path)?;
@@ -92,15 +94,11 @@ impl OverlayManager {
             t
         } else if let Some(fg) = get_foreground_window_info() {
             if fg.pid == std::process::id() {
-                return Err(anyhow!(
-                    "当前前台窗口仍是 FluidScale 自身，请点击缩放后在 3 秒内切换到目标游戏窗口"
-                ));
+                return Err(anyhow!("{}", loc.overlay_fg_is_self));
             }
             fg.title
         } else {
-            return Err(anyhow!(
-                "未检测到可捕获的前台窗口，请在“窗口捕获”页手动选择目标窗口"
-            ));
+            return Err(anyhow!("{}", loc.overlay_no_fg));
         };
 
         let exe = resolve_worker_executable()?;
@@ -120,7 +118,8 @@ impl OverlayManager {
 
         let child = cmd.spawn().map_err(|e| {
             anyhow!(
-                "启动覆盖层进程失败 ({}): {e}",
+                "{} ({}): {e}",
+                loc.overlay_spawn_failed,
                 exe.display()
             )
         })?;
@@ -136,16 +135,22 @@ impl OverlayManager {
 
     /// Poll countdown completion and detect unexpected child exit.
     /// Returns an optional status message if a transition occurred.
-    pub fn poll(&mut self, cfg: &AppConfig, cfg_path: &Path) -> Option<Result<String>> {
+    pub fn poll(
+        &mut self,
+        cfg: &AppConfig,
+        cfg_path: &Path,
+        loc: &LocaleStrings,
+    ) -> Option<Result<String>> {
         if let Some(ref mut child) = self.child {
             if let Ok(Some(exit)) = child.try_wait() {
                 let title = std::mem::take(&mut self.running_title);
                 self.child = None;
                 if exit.success() {
-                    return Some(Ok(format!("目标窗口已关闭，覆盖层已自动退出 ({title})")));
+                    return Some(Ok(fmt1(&loc.overlay_target_closed, "title", &title)));
                 } else {
                     return Some(Err(anyhow!(
-                        "覆盖层异常退出 ({title}, code={exit})，可切换“单窗口兼容模式”重试"
+                        "{}",
+                        fmt2(&loc.overlay_crashed, "title", &title, "code", exit)
                     )));
                 }
             }
@@ -156,8 +161,8 @@ impl OverlayManager {
                 self.countdown_deadline = None;
                 let target = self.countdown_target.take();
                 return Some(
-                    self.launch_now(cfg, cfg_path, target)
-                        .map(|t| format!("已附着覆盖层到窗口: {t}")),
+                    self.launch_now(cfg, cfg_path, target, loc)
+                        .map(|t| fmt1(&loc.overlay_attached, "title", t)),
                 );
             }
         }

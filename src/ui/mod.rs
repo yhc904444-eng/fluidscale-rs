@@ -7,6 +7,7 @@ pub mod theme;
 use crate::app::{run_benchmark_report, BenchmarkReport};
 use crate::config::{wildcard_match, AppConfig, GameProfile};
 use crate::gpu::context::{AdapterSummary, GpuContext};
+use crate::i18n::{fmt1, fmt2, fmt4, Language, LocaleStrings};
 use crate::platform::hotkey::GlobalHotkeyListener;
 use crate::platform::win32::{get_foreground_window_info, list_visible_windows, WindowInfo};
 use crate::ui::icons::{
@@ -42,13 +43,23 @@ enum NavTab {
 }
 
 impl NavTab {
-    const ALL: [(NavTab, NavIconKind, &'static str); 5] = [
-        (NavTab::Scaling, NavIconKind::Scaling, "缩放与补帧"),
-        (NavTab::LiveLab, NavIconKind::LiveLab, "实时效果对比"),
-        (NavTab::HudEditor, NavIconKind::HudEditor, "HUD 保护框选"),
-        (NavTab::Capture, NavIconKind::Capture, "窗口捕获"),
-        (NavTab::Diagnostics, NavIconKind::Diagnostics, "显卡与测速"),
+    const ALL: [(NavTab, NavIconKind); 5] = [
+        (NavTab::Scaling, NavIconKind::Scaling),
+        (NavTab::LiveLab, NavIconKind::LiveLab),
+        (NavTab::HudEditor, NavIconKind::HudEditor),
+        (NavTab::Capture, NavIconKind::Capture),
+        (NavTab::Diagnostics, NavIconKind::Diagnostics),
     ];
+
+    fn title(self, loc: &LocaleStrings) -> &str {
+        match self {
+            NavTab::Scaling => &loc.nav_scaling,
+            NavTab::LiveLab => &loc.nav_live_lab,
+            NavTab::HudEditor => &loc.nav_hud_editor,
+            NavTab::Capture => &loc.nav_capture,
+            NavTab::Diagnostics => &loc.nav_diagnostics,
+        }
+    }
 
     fn index(self) -> usize {
         match self {
@@ -90,6 +101,7 @@ pub struct FluidScaleApp {
     cfg: AppConfig,
     cfg_path: PathBuf,
     dirty: bool,
+    lang: Language,
 
     active_tab: NavTab,
     nav_spring: Spring1D,
@@ -133,12 +145,14 @@ pub struct FluidScaleApp {
 
 impl FluidScaleApp {
     fn new(cc: &eframe::CreationContext<'_>, mut cfg: AppConfig, cfg_path: PathBuf) -> Self {
-        theme::install_cjk_fonts(&cc.egui_ctx);
+        let lang = Language::from_code(&cfg.language);
+        let loc = lang.strings();
+        theme::install_cjk_fonts(&cc.egui_ctx, lang);
         theme::apply_minimal_theme(&cc.egui_ctx);
 
         if cfg.profiles.is_empty() {
             cfg.profiles.push(GameProfile {
-                name: "默认配置".into(),
+                name: loc.default_profile.clone(),
                 match_pattern: "*".into(),
                 auto_scale: false,
                 hud_hints: vec![
@@ -157,15 +171,15 @@ impl FluidScaleApp {
                 gpu_adapters
                     .first()
                     .map(|g| g.name.clone())
-                    .unwrap_or_else(|| "未检测到独立显卡".into())
+                    .unwrap_or_else(|| loc.no_dgpu_detected.clone())
             });
 
         let (live_lab, live_lab_error) = match cc.wgpu_render_state.as_ref() {
             Some(rs) => match LiveGpuLab::new(rs, &cfg) {
                 Ok(lab) => (Some(lab), None),
-                Err(e) => (None, Some(format!("实时预览初始化失败: {e}"))),
+                Err(e) => (None, Some(format!("{}: {e}", loc.live_lab_init_failed))),
             },
-            None => (None, Some("未检测到 GPU 渲染上下文".into())),
+            None => (None, Some(loc.no_gpu_context.clone())),
         };
 
         let ctx_clone = cc.egui_ctx.clone();
@@ -180,6 +194,7 @@ impl FluidScaleApp {
             cfg,
             cfg_path,
             dirty: false,
+            lang,
             active_tab: NavTab::Scaling,
             nav_spring: Spring1D::new(0.0, 320.0, 26.0),
             page_transition: PageTransition::new(),
@@ -233,41 +248,67 @@ impl FluidScaleApp {
         self.cfg.profiles.get(self.selected_profile_idx)
     }
 
+    fn loc(&self) -> &'static LocaleStrings {
+        self.lang.strings()
+    }
+
+    fn set_language(&mut self, ctx: &egui::Context, next: Language) {
+        if self.lang != next {
+            self.lang = next;
+            self.cfg.language = next.code().to_string();
+            theme::install_cjk_fonts(ctx, next);
+            self.dirty = true;
+            let msg = fmt1(&next.strings().toast_lang_changed, "lang", next.native_name());
+            self.set_toast(msg, ACCENT);
+        }
+    }
+
     fn save_config(&mut self) {
+        let loc = self.loc();
         match self.cfg.save(&self.cfg_path) {
             Ok(()) => {
                 self.dirty = false;
-                self.set_toast("配置已保存", SEMANTIC_OK);
+                self.set_toast(loc.toast_saved.clone(), SEMANTIC_OK);
             }
-            Err(e) => self.set_toast(format!("保存失败: {e}"), SEMANTIC_DANGER),
+            Err(e) => self.set_toast(format!("{}: {e}", loc.toast_save_failed), SEMANTIC_DANGER),
         }
     }
 
     fn toggle_scaling(&mut self, from_hotkey: bool) {
+        let loc = self.loc();
         if self.overlay.is_running() || self.overlay.is_counting_down() {
             self.overlay.stop();
             self.suppressed_auto_hwnd = get_foreground_window_info().map(|w| w.hwnd);
-            self.set_toast("已停止缩放", TEXT_SECONDARY);
+            self.set_toast(loc.toast_stopped.clone(), TEXT_SECONDARY);
             return;
         }
 
         match self.target_mode {
             TargetSelectMode::ExplicitWindow => {
                 let target = self.selected_window_title.clone();
-                match self.overlay.launch_now(&self.cfg, &self.cfg_path, target) {
+                match self
+                    .overlay
+                    .launch_now(&self.cfg, &self.cfg_path, target, loc)
+                {
                     Ok(title) => {
                         self.dirty = false;
-                        self.set_toast(format!("已对「{title}」启用缩放"), SEMANTIC_OK);
+                        self.set_toast(
+                            fmt1(&loc.toast_started_window, "title", title),
+                            SEMANTIC_OK,
+                        );
                     }
                     Err(e) => self.set_toast(format!("{e}"), SEMANTIC_DANGER),
                 }
             }
             TargetSelectMode::ForegroundCountdown => {
                 if from_hotkey {
-                    match self.overlay.launch_now(&self.cfg, &self.cfg_path, None) {
+                    match self.overlay.launch_now(&self.cfg, &self.cfg_path, None, loc) {
                         Ok(title) => {
                             self.dirty = false;
-                            self.set_toast(format!("热键启动成功：{title}"), SEMANTIC_OK);
+                            self.set_toast(
+                                fmt1(&loc.toast_hotkey_started, "title", title),
+                                SEMANTIC_OK,
+                            );
                         }
                         Err(e) => self.set_toast(format!("{e}"), SEMANTIC_DANGER),
                     }
@@ -275,7 +316,7 @@ impl FluidScaleApp {
                     let secs = self.cfg.capture.countdown_secs.clamp(1, 15);
                     self.overlay.start_countdown(secs, None);
                     self.set_toast(
-                        format!("{secs} 秒后自动缩放当前窗口，请切到目标游戏"),
+                        fmt1(&loc.toast_countdown_started, "secs", secs),
                         ACCENT,
                     );
                 }
@@ -298,21 +339,17 @@ impl FluidScaleApp {
     }
 
     fn reload_hotkey(&mut self, ctx: &egui::Context) {
+        let loc = self.loc();
         let ctx_clone = ctx.clone();
         self._hotkey.restart(&self.cfg.capture, move || {
             ctx_clone.request_repaint();
         });
+        let hk = self.format_hotkey_label();
         if self._hotkey.is_registered() {
-            self.set_toast(
-                format!("全局快捷键已更新为 {}", self.format_hotkey_label()),
-                SEMANTIC_OK,
-            );
+            self.set_toast(fmt1(&loc.toast_hotkey_updated, "hotkey", hk), SEMANTIC_OK);
         } else {
             self.set_toast(
-                format!(
-                    "快捷键 {} 可能已被其他程序占用，建议换一个按键",
-                    self.format_hotkey_label()
-                ),
+                fmt1(&loc.toast_hotkey_conflict, "hotkey", hk),
                 SEMANTIC_WARN,
             );
         }
@@ -349,15 +386,28 @@ impl FluidScaleApp {
             .find(|p| p.auto_scale && p.match_pattern != "*" && wildcard_match(&p.match_pattern, &fg.title))
             .map(|p| p.name.clone());
         if let Some(profile_name) = matched {
-            match self.overlay.launch_now(&self.cfg, &self.cfg_path, Some(fg.title.clone())) {
+            let loc = self.loc();
+            match self
+                .overlay
+                .launch_now(&self.cfg, &self.cfg_path, Some(fg.title.clone()), loc)
+            {
                 Ok(title) => {
                     self.dirty = false;
                     self.set_toast(
-                        format!("配置档「{profile_name}」已自动接管「{}」", truncate_text(&title, 22)),
+                        fmt2(
+                            &loc.toast_auto_scale_attached,
+                            "profile",
+                            profile_name,
+                            "title",
+                            truncate_text(&title, 22),
+                        ),
                         SEMANTIC_OK,
                     );
                 }
-                Err(e) => self.set_toast(format!("自动缩放启动失败: {e}"), SEMANTIC_DANGER),
+                Err(e) => self.set_toast(
+                    format!("{}: {e}", loc.toast_auto_scale_failed),
+                    SEMANTIC_DANGER,
+                ),
             }
         }
     }
@@ -366,6 +416,7 @@ impl FluidScaleApp {
         if self.bench_running {
             return;
         }
+        let loc = self.loc();
         let cfg_clone = self.cfg.clone();
         let (sw, sh, dw, dh, frames) = (
             self.bench_src_w,
@@ -377,7 +428,7 @@ impl FluidScaleApp {
         let (tx, rx) = mpsc::channel();
         self.bench_rx = Some(rx);
         self.bench_running = true;
-        self.set_toast("正在运行显卡测速...", ACCENT);
+        self.set_toast(loc.toast_bench_started.clone(), ACCENT);
 
         std::thread::spawn(move || {
             let res = run_benchmark_report(&cfg_clone, sw, sh, dw, dh, frames);
@@ -387,6 +438,7 @@ impl FluidScaleApp {
     }
 
     fn render_top_bar(&mut self, ctx: &egui::Context, time: f32) {
+        let loc = self.loc();
         TopBottomPanel::top("minimal_top_bar")
             .exact_height(60.0)
             .frame(
@@ -400,7 +452,7 @@ impl FluidScaleApp {
                     let profile_name = self
                         .current_profile()
                         .map(|p| p.name.as_str())
-                        .unwrap_or("默认配置");
+                        .unwrap_or(&loc.default_profile);
 
                     ui.label(
                         RichText::new(profile_name)
@@ -409,15 +461,19 @@ impl FluidScaleApp {
                             .color(TEXT_PRIMARY),
                     );
                     if self.dirty {
-                        ui.label(RichText::new("· 未保存").size(12.0).color(SEMANTIC_WARN));
+                        ui.label(
+                            RichText::new(&loc.unsaved_marker)
+                                .size(12.0)
+                                .color(SEMANTIC_WARN),
+                        );
                     }
 
                     ui.add_space(12.0);
                     match self.overlay.status() {
-                        OverlayStatus::Idle => status_pill(ui, "未运行", TEXT_MUTED, None),
+                        OverlayStatus::Idle => status_pill(ui, &loc.status_idle, TEXT_MUTED, None),
                         OverlayStatus::Countdown { remaining_secs, .. } => status_pill(
                             ui,
-                            &format!("{remaining_secs} 秒后开始 · 请切至游戏窗口"),
+                            &fmt1(&loc.status_countdown, "secs", remaining_secs),
                             SEMANTIC_WARN,
                             Some(time),
                         ),
@@ -426,7 +482,7 @@ impl FluidScaleApp {
                             ..
                         } => status_pill(
                             ui,
-                            &format!("缩放中 · {}", truncate_text(target_title, 24)),
+                            &fmt1(&loc.status_running, "title", truncate_text(target_title, 24)),
                             SEMANTIC_OK,
                             Some(time),
                         ),
@@ -438,7 +494,7 @@ impl FluidScaleApp {
                         let cd_total = self.cfg.capture.countdown_secs.max(1) as f32;
                         let (label, chip_txt, fill, txt_col, running, cd_frac) = match status {
                             OverlayStatus::Idle => (
-                                "开始缩放".to_string(),
+                                loc.btn_start_scaling.clone(),
                                 Some(hotkey_txt),
                                 ACCENT,
                                 Color32::WHITE,
@@ -446,7 +502,7 @@ impl FluidScaleApp {
                                 None,
                             ),
                             OverlayStatus::Countdown { remaining_secs, .. } => (
-                                format!("取消倒计时 ({remaining_secs}s)"),
+                                fmt1(&loc.btn_cancel_countdown, "secs", remaining_secs),
                                 None,
                                 SEMANTIC_WARN,
                                 Color32::from_rgb(20, 16, 8),
@@ -454,7 +510,7 @@ impl FluidScaleApp {
                                 Some((remaining_secs as f32 / cd_total).clamp(0.1, 1.0)),
                             ),
                             OverlayStatus::Running { .. } => (
-                                "停止缩放".into(),
+                                loc.btn_stop_scaling.clone(),
                                 None,
                                 SEMANTIC_DANGER,
                                 Color32::WHITE,
@@ -556,7 +612,7 @@ impl FluidScaleApp {
                         s_p.text(
                             Pos2::new(s_rect.left() + 32.0, s_rect.center().y),
                             Align2::LEFT_CENTER,
-                            "保存设置",
+                            &loc.btn_save,
                             FontId::proportional(12.5),
                             TEXT_PRIMARY,
                         );
@@ -569,6 +625,8 @@ impl FluidScaleApp {
     }
 
     fn render_sidebar(&mut self, ctx: &egui::Context) {
+        let loc = self.loc();
+        let mut next_lang: Option<Language> = None;
         egui::SidePanel::left("minimal_sidebar")
             .exact_width(232.0)
             .frame(
@@ -624,7 +682,7 @@ impl FluidScaleApp {
                 ui.painter().rect_filled(bar, CornerRadius::same(2), ACCENT);
 
                 let mut clicked_tab = None;
-                for (idx, (tab, icon_kind, title)) in NavTab::ALL.iter().enumerate() {
+                for (idx, (tab, icon_kind)) in NavTab::ALL.iter().enumerate() {
                     let r = Rect::from_min_size(
                         Pos2::new(nav_rect.left(), nav_rect.top() + idx as f32 * stride),
                         Vec2::new(nav_w, item_h),
@@ -658,8 +716,8 @@ impl FluidScaleApp {
                     ui.painter().text(
                         Pos2::new(r.left() + 40.0, r.center().y),
                         Align2::LEFT_CENTER,
-                        *title,
-                        FontId::proportional(13.2),
+                        tab.title(loc),
+                        FontId::proportional(13.0),
                         if is_sel { Color32::WHITE } else { TEXT_SECONDARY },
                     );
                 }
@@ -667,17 +725,26 @@ impl FluidScaleApp {
                     self.switch_tab(next);
                 }
 
-                ui.add_space(20.0);
+                ui.add_space(18.0);
                 let (div, _) =
                     ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
                 ui.painter().rect_filled(div, 0.0, BORDER_SUBTLE);
-                ui.add_space(12.0);
+                ui.add_space(10.0);
 
                 // Game Profiles
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("游戏配置档").size(12.0).color(TEXT_MUTED));
+                    ui.label(
+                        RichText::new(&loc.sidebar_profiles)
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ghost_button(ui, "+ 新建", self.show_new_profile_box, true) {
+                        if ghost_button(
+                            ui,
+                            &loc.sidebar_new_profile,
+                            self.show_new_profile_box,
+                            true,
+                        ) {
                             self.show_new_profile_box = !self.show_new_profile_box;
                         }
                     });
@@ -691,10 +758,14 @@ impl FluidScaleApp {
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
-                            ui.label(RichText::new("名称").size(11.0).color(TEXT_MUTED));
+                            ui.label(
+                                RichText::new(&loc.sidebar_profile_name)
+                                    .size(11.0)
+                                    .color(TEXT_MUTED),
+                            );
                             ui.text_edit_singleline(&mut self.new_profile_name);
                             ui.label(
-                                RichText::new("窗口关键词 (如 *Elden*)")
+                                RichText::new(&loc.sidebar_profile_pattern)
                                     .size(11.0)
                                     .color(TEXT_MUTED),
                             );
@@ -703,7 +774,7 @@ impl FluidScaleApp {
                             ui.horizontal(|ui| {
                                 if ghost_button(
                                     ui,
-                                    "确定",
+                                    &loc.btn_confirm,
                                     true,
                                     !self.new_profile_name.trim().is_empty(),
                                 ) {
@@ -723,7 +794,7 @@ impl FluidScaleApp {
                                     self.show_new_profile_box = false;
                                     self.dirty = true;
                                 }
-                                if ghost_button(ui, "取消", false, true) {
+                                if ghost_button(ui, &loc.btn_cancel, false, true) {
                                     self.show_new_profile_box = false;
                                 }
                             });
@@ -732,7 +803,7 @@ impl FluidScaleApp {
 
                 ui.add_space(6.0);
                 let mut remove_idx: Option<usize> = None;
-                let list_h = (ui.available_height() - 42.0).max(120.0);
+                let list_h = (ui.available_height() - 92.0).max(90.0);
                 ScrollArea::vertical()
                     .id_salt("min_profile_scroll")
                     .max_height(list_h)
@@ -773,7 +844,7 @@ impl FluidScaleApp {
                                                 );
                                                 if p.auto_scale {
                                                     ui.label(
-                                                        RichText::new("自动")
+                                                        RichText::new(&loc.tag_auto)
                                                             .size(10.0)
                                                             .color(SEMANTIC_OK),
                                                     );
@@ -813,19 +884,47 @@ impl FluidScaleApp {
                     self.dirty = true;
                 }
 
-                // Clean sidebar bottom version footer
+                // Clean sidebar bottom: 4-language live switcher + version footer
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.label(
-                        RichText::new("FluidScale v0.1.0 · Rust + wgpu")
-                            .size(10.5)
+                        RichText::new(format!(
+                            "FluidScale v{} · Rust + wgpu",
+                            env!("CARGO_PKG_VERSION")
+                        ))
+                        .size(10.5)
+                        .color(TEXT_MUTED),
+                    );
+                    ui.add_space(6.0);
+                    let mut chosen = self.lang;
+                    if segmented_control(
+                        ui,
+                        "sidebar_lang_seg",
+                        &mut chosen,
+                        &[
+                            (Language::ZhCn, Language::ZhCn.short_label()),
+                            (Language::ZhTw, Language::ZhTw.short_label()),
+                            (Language::En, Language::En.short_label()),
+                            (Language::Ja, Language::Ja.short_label()),
+                        ],
+                    ) {
+                        next_lang = Some(chosen);
+                    }
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(&loc.sidebar_language)
+                            .size(10.8)
                             .color(TEXT_MUTED),
                     );
                 });
             });
+        if let Some(lang) = next_lang {
+            self.set_language(ctx, lang);
+        }
     }
 
     /// Tab 1: Ultra-clean, plain-language parameter panel with Hero Quick-Preset & Pipeline Summary
     fn render_scaling_tab(&mut self, ui: &mut Ui) {
+        let loc = self.loc();
         ScrollArea::vertical()
             .id_salt("min_scaling_scroll")
             .show(ui, |ui| {
@@ -833,29 +932,44 @@ impl FluidScaleApp {
                 panel_card(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.label(
-                            RichText::new("快捷预设")
+                            RichText::new(&loc.sc_presets_label)
                                 .strong()
                                 .size(12.5)
                                 .color(TEXT_PRIMARY),
                         );
                         for (id, name, desc) in [
-                            ("esports", "竞技低延迟", "2× 补帧 + 最低缓冲延迟"),
-                            ("cinematic", "3A 丝滑画质", "锁定 120 FPS + 电影锐利"),
-                            ("eco", "核显省电", "高跳过省电 + 低负载光流"),
+                            (
+                                "esports",
+                                loc.sc_preset_esports.as_str(),
+                                loc.sc_preset_esports_desc.as_str(),
+                            ),
+                            (
+                                "cinematic",
+                                loc.sc_preset_cinematic.as_str(),
+                                loc.sc_preset_cinematic_desc.as_str(),
+                            ),
+                            (
+                                "eco",
+                                loc.sc_preset_eco.as_str(),
+                                loc.sc_preset_eco_desc.as_str(),
+                            ),
                         ] {
                             let is_cur = self.active_preset == Some(id);
                             if ghost_button(ui, name, is_cur, true) {
                                 self.cfg.apply_preset(id);
                                 self.active_preset = Some(id);
                                 self.dirty = true;
-                                self.set_toast(format!("已切换「{name}」预设：{desc}"), ACCENT);
+                                self.set_toast(
+                                    fmt2(&loc.toast_preset_applied, "name", name, "desc", desc),
+                                    ACCENT,
+                                );
                             }
                         }
-                        if danger_ghost_button(ui, "恢复默认") {
+                        if danger_ghost_button(ui, &loc.sc_preset_reset) {
                             self.cfg.apply_preset("reset");
                             self.active_preset = None;
                             self.dirty = true;
-                            self.set_toast("已恢复默认参数（保留自定义游戏配置档）", TEXT_SECONDARY);
+                            self.set_toast(loc.toast_reset_done.clone(), TEXT_SECONDARY);
                         }
                     });
 
@@ -863,38 +977,73 @@ impl FluidScaleApp {
 
                     // Clean 1-line live pipeline overview chips
                     let fg_summary = match self.cfg.frame_gen.mode.as_str() {
-                        "off" => "关闭".to_string(),
-                        "fixed" => format!("固定 {}×", self.cfg.frame_gen.multiplier),
-                        _ => format!("锁定 {:.0} FPS", self.cfg.frame_gen.target_fps),
+                        "off" => loc.val_off.clone(),
+                        "fixed" => fmt1(&loc.val_fixed_mult, "m", self.cfg.frame_gen.multiplier),
+                        _ => fmt1(
+                            &loc.val_target_fps,
+                            "fps",
+                            format!("{:.0}", self.cfg.frame_gen.target_fps),
+                        ),
                     };
                     let up_summary = match self.cfg.upscaling.algorithm.as_str() {
-                        "off" => "不放大".to_string(),
-                        "lanczos" => format!("电影锐利 {:.0}%", self.cfg.upscaling.sharpness * 100.0),
-                        "sharp_bilinear" => "像素风".to_string(),
-                        "nearest" => "整数无损".to_string(),
-                        _ => format!("通用清晰 {:.0}%", self.cfg.upscaling.sharpness * 100.0),
+                        "off" => loc.val_no_scale.clone(),
+                        "lanczos" => fmt1(
+                            &loc.val_sharp_lanczos,
+                            "pct",
+                            format!("{:.0}", self.cfg.upscaling.sharpness * 100.0),
+                        ),
+                        "sharp_bilinear" => loc.sc_up_pixel.clone(),
+                        "nearest" => loc.sc_up_nearest.clone(),
+                        _ => fmt1(
+                            &loc.val_sharp_bicubic,
+                            "pct",
+                            format!("{:.0}", self.cfg.upscaling.sharpness * 100.0),
+                        ),
                     };
                     let ar_summary = if self.cfg.preserve_aspect_ratio() {
-                        "保持比例"
+                        loc.val_aspect_keep.as_str()
                     } else {
-                        "拉伸铺满"
+                        loc.val_aspect_stretch.as_str()
                     };
                     let ui_summary = if self.cfg.ui_protection.top_layer_composite {
-                        "已开启"
+                        loc.val_on.as_str()
                     } else {
-                        "关闭"
+                        loc.val_off.as_str()
                     };
 
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("当前管线:").size(11.5).color(TEXT_MUTED));
-                        inline_tag(ui, "补帧", &fg_summary, self.cfg.frame_gen.mode != "off");
-                        inline_tag(ui, "放大", &up_summary, self.cfg.upscaling.algorithm != "off");
-                        inline_tag(ui, "比例", ar_summary, false);
-                        inline_tag(ui, "防果冻", ui_summary, self.cfg.ui_protection.top_layer_composite);
+                        ui.label(
+                            RichText::new(&loc.sc_pipeline_label)
+                                .size(11.5)
+                                .color(TEXT_MUTED),
+                        );
                         inline_tag(
                             ui,
-                            "省电跳过",
-                            if self.cfg.gpu.tile_skip_threshold > 0.0001 { "开启" } else { "关闭" },
+                            &loc.sc_tag_fg,
+                            &fg_summary,
+                            self.cfg.frame_gen.mode != "off",
+                        );
+                        inline_tag(
+                            ui,
+                            &loc.sc_tag_upscale,
+                            &up_summary,
+                            self.cfg.upscaling.algorithm != "off",
+                        );
+                        inline_tag(ui, &loc.sc_tag_aspect, ar_summary, false);
+                        inline_tag(
+                            ui,
+                            &loc.sc_tag_ui,
+                            ui_summary,
+                            self.cfg.ui_protection.top_layer_composite,
+                        );
+                        inline_tag(
+                            ui,
+                            &loc.sc_tag_skip,
+                            if self.cfg.gpu.tile_skip_threshold > 0.0001 {
+                                &loc.val_enabled
+                            } else {
+                                &loc.val_off
+                            },
                             false,
                         );
                     });
@@ -906,21 +1055,21 @@ impl FluidScaleApp {
                     // LEFT COLUMN: Frame Generation + Upscaling
                     cols[0].vertical(|ui| {
                         panel_card(ui, |ui| {
-                            section_heading(
-                                ui,
-                                "补帧与流畅度",
-                                "在两帧画面之间自动生成过渡帧，让低帧率游戏变得丝滑",
+                            section_heading(ui, &loc.sc_fg_title, &loc.sc_fg_desc);
+                            ui.label(
+                                RichText::new(&loc.sc_fg_mode)
+                                    .size(12.2)
+                                    .color(TEXT_SECONDARY),
                             );
-                            ui.label(RichText::new("补帧方式").size(12.2).color(TEXT_SECONDARY));
                             ui.add_space(4.0);
                             if segmented_control(
                                 ui,
                                 "fg_mode_seg",
                                 &mut self.cfg.frame_gen.mode,
                                 &[
-                                    ("off".into(), "关闭"),
-                                    ("fixed".into(), "固定倍数"),
-                                    ("adaptive".into(), "锁定目标帧率"),
+                                    ("off".into(), loc.sc_fg_mode_off.as_str()),
+                                    ("fixed".into(), loc.sc_fg_mode_fixed.as_str()),
+                                    ("adaptive".into(), loc.sc_fg_mode_adaptive.as_str()),
                                 ],
                             ) {
                                 self.dirty = true;
@@ -929,7 +1078,7 @@ impl FluidScaleApp {
 
                             if self.cfg.frame_gen.mode == "fixed" {
                                 ui.label(
-                                    RichText::new("帧率翻倍档位（原帧率 × 倍数）")
+                                    RichText::new(&loc.sc_fg_mult_label)
                                         .size(12.2)
                                         .color(TEXT_SECONDARY),
                                 );
@@ -938,7 +1087,11 @@ impl FluidScaleApp {
                                     ui,
                                     "fg_mult_seg",
                                     &mut self.cfg.frame_gen.multiplier,
-                                    &[(2, "2 倍流畅"), (3, "3 倍流畅"), (4, "4 倍流畅")],
+                                    &[
+                                        (2, loc.sc_fg_mult_2.as_str()),
+                                        (3, loc.sc_fg_mult_3.as_str()),
+                                        (4, loc.sc_fg_mult_4.as_str()),
+                                    ],
                                 ) {
                                     self.dirty = true;
                                 }
@@ -947,8 +1100,8 @@ impl FluidScaleApp {
                                 if clean_slider_f32(
                                     ui,
                                     "fg_target_slider",
-                                    "目标输出帧率",
-                                    "自动补齐差值帧，建议设为显示器刷新率或略低于刷新率",
+                                    &loc.sc_fg_target_label,
+                                    &loc.sc_fg_target_desc,
                                     &mut self.cfg.frame_gen.target_fps,
                                     48.0,
                                     240.0,
@@ -969,12 +1122,12 @@ impl FluidScaleApp {
                                 2u8
                             };
                             ui.label(
-                                RichText::new("切换镜头 / 菜单防撕裂")
+                                RichText::new(&loc.sc_cut_label)
                                     .size(12.2)
                                     .color(TEXT_SECONDARY),
                             );
                             ui.label(
-                                RichText::new("画面突然大面积切换时自动暂停补帧 1 帧，避免转场撕裂")
+                                RichText::new(&loc.sc_cut_desc)
                                     .size(11.0)
                                     .color(TEXT_MUTED),
                             );
@@ -983,7 +1136,11 @@ impl FluidScaleApp {
                                 ui,
                                 "scene_cut_preset",
                                 &mut cut_level,
-                                &[(0, "灵敏"), (1, "标准（推荐）"), (2, "宽松")],
+                                &[
+                                    (0, loc.sc_cut_sensitive.as_str()),
+                                    (1, loc.sc_cut_standard.as_str()),
+                                    (2, loc.sc_cut_relaxed.as_str()),
+                                ],
                             ) {
                                 self.cfg.frame_gen.scene_cut_threshold = match cut_level {
                                     0 => 0.45,
@@ -997,23 +1154,23 @@ impl FluidScaleApp {
                         ui.add_space(12.0);
 
                         panel_card(ui, |ui| {
-                            section_heading(
-                                ui,
-                                "画质放大与清晰度",
-                                "将低分辨率游戏窗口放大至全屏并增强细节轮廓",
+                            section_heading(ui, &loc.sc_up_title, &loc.sc_up_desc);
+                            ui.label(
+                                RichText::new(&loc.sc_up_algo)
+                                    .size(12.2)
+                                    .color(TEXT_SECONDARY),
                             );
-                            ui.label(RichText::new("放大方式").size(12.2).color(TEXT_SECONDARY));
                             ui.add_space(4.0);
                             if segmented_control(
                                 ui,
                                 "upscale_seg",
                                 &mut self.cfg.upscaling.algorithm,
                                 &[
-                                    ("off".into(), "不放大"),
-                                    ("bicubic_cas".into(), "通用清晰"),
-                                    ("lanczos".into(), "电影锐利"),
-                                    ("sharp_bilinear".into(), "像素风"),
-                                    ("nearest".into(), "整数无损"),
+                                    ("off".into(), loc.sc_up_off.as_str()),
+                                    ("bicubic_cas".into(), loc.sc_up_bicubic.as_str()),
+                                    ("lanczos".into(), loc.sc_up_lanczos.as_str()),
+                                    ("sharp_bilinear".into(), loc.sc_up_pixel.as_str()),
+                                    ("nearest".into(), loc.sc_up_nearest.as_str()),
                                 ],
                             ) {
                                 self.dirty = true;
@@ -1024,8 +1181,8 @@ impl FluidScaleApp {
                             if clean_slider_f32(
                                 ui,
                                 "sharp_pct_slider",
-                                "边缘锐化强度",
-                                "拉高可让文字和材质更清晰，过高可能出现白边",
+                                &loc.sc_sharp_label,
+                                &loc.sc_sharp_desc,
                                 &mut sharp_pct,
                                 0.0,
                                 100.0,
@@ -1039,7 +1196,7 @@ impl FluidScaleApp {
                             ui.add_space(10.0);
 
                             ui.label(
-                                RichText::new("全屏画面比例（防止 16:9 画面在 16:10 屏幕上拉变形）")
+                                RichText::new(&loc.sc_aspect_label)
                                     .size(12.0)
                                     .color(TEXT_SECONDARY),
                             );
@@ -1049,8 +1206,8 @@ impl FluidScaleApp {
                                 "aspect_ratio_seg",
                                 &mut self.cfg.upscaling.aspect_ratio_mode,
                                 &[
-                                    ("preserve".into(), "保持原画比例（黑边）"),
-                                    ("stretch".into(), "拉伸铺满全屏"),
+                                    ("preserve".into(), loc.sc_aspect_preserve.as_str()),
+                                    ("stretch".into(), loc.sc_aspect_stretch.as_str()),
                                 ],
                             ) {
                                 self.dirty = true;
@@ -1061,21 +1218,29 @@ impl FluidScaleApp {
                                 ui,
                                 "osd_fps_sw",
                                 &mut self.cfg.osd.show_fps,
-                                "左上角显示帧率",
-                                "显示「原始帧率 / 补帧帧率」，纯着色器绘制不增加延迟",
+                                &loc.sc_osd_label,
+                                &loc.sc_osd_desc,
                             ) {
                                 self.dirty = true;
                             }
                             if self.cfg.osd.show_fps {
                                 ui.add_space(6.0);
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("帧率字号:").size(11.8).color(TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(&loc.sc_osd_size)
+                                            .size(11.8)
+                                            .color(TEXT_MUTED),
+                                    );
                                     fixed_box(ui, 168.0, |ui| {
                                         if segmented_control(
                                             ui,
                                             "osd_scale_seg",
                                             &mut self.cfg.osd.scale,
-                                            &[(1, "小"), (2, "中"), (3, "大")],
+                                            &[
+                                                (1, loc.size_small.as_str()),
+                                                (2, loc.size_medium.as_str()),
+                                                (3, loc.size_large.as_str()),
+                                            ],
                                         ) {
                                             self.dirty = true;
                                         }
@@ -1088,17 +1253,13 @@ impl FluidScaleApp {
                     // RIGHT COLUMN: UI Protection + Performance Optimization (Plain Language)
                     cols[1].vertical(|ui| {
                         panel_card(ui, |ui| {
-                            section_heading(
-                                ui,
-                                "界面与准星防果冻",
-                                "自动识别血条、字幕和准星，防止背景高速移动时把界面拉扯变形",
-                            );
+                            section_heading(ui, &loc.sc_ui_title, &loc.sc_ui_desc);
                             if clean_toggle(
                                 ui,
                                 "ui_shield_sw",
                                 &mut self.cfg.ui_protection.top_layer_composite,
-                                "开启 HUD / 准星防变形保护",
-                                "背景插帧时绕开界面边缘，并将清晰原画面界面叠加在最顶层",
+                                &loc.sc_ui_toggle,
+                                &loc.sc_ui_toggle_desc,
                             ) {
                                 self.dirty = true;
                             }
@@ -1111,7 +1272,7 @@ impl FluidScaleApp {
                                     _ => 2u8,
                                 };
                                 ui.label(
-                                    RichText::new("保护强度（防边缘光晕）")
+                                    RichText::new(&loc.sc_ui_strength)
                                         .size(12.2)
                                         .color(TEXT_SECONDARY),
                                 );
@@ -1120,7 +1281,11 @@ impl FluidScaleApp {
                                     ui,
                                     "ui_strength_seg",
                                     &mut ui_strength,
-                                    &[(0, "轻度"), (1, "标准（推荐）"), (2, "强力")],
+                                    &[
+                                        (0, loc.sc_ui_light.as_str()),
+                                        (1, loc.sc_ui_std.as_str()),
+                                        (2, loc.sc_ui_strong.as_str()),
+                                    ],
                                 ) {
                                     match ui_strength {
                                         0 => {
@@ -1150,19 +1315,15 @@ impl FluidScaleApp {
                         ui.add_space(12.0);
 
                         panel_card(ui, |ui| {
-                            section_heading(
-                                ui,
-                                "省电、显存与防卡顿优化",
-                                "在保证画质的前提下降低显卡占用、显存消耗和微卡顿",
-                            );
+                            section_heading(ui, &loc.sc_opt_title, &loc.sc_opt_desc);
 
                             let mut tile_skip_on = self.cfg.gpu.tile_skip_threshold > 0.0001;
                             if clean_toggle(
                                 ui,
                                 "tile_skip_sw",
                                 &mut tile_skip_on,
-                                "静止画面智能省电",
-                                "自动跳过天空、菜单等静止不动的区块，降低显卡负载和发热",
+                                &loc.sc_opt_tile,
+                                &loc.sc_opt_tile_desc,
                             ) {
                                 self.cfg.gpu.tile_skip_threshold =
                                     if tile_skip_on { 0.004 } else { 0.0 };
@@ -1179,12 +1340,12 @@ impl FluidScaleApp {
                                 2u8
                             };
                             ui.label(
-                                RichText::new("动态追踪精度")
+                                RichText::new(&loc.sc_opt_flow)
                                     .size(12.2)
                                     .color(TEXT_SECONDARY),
                             );
                             ui.label(
-                                RichText::new("越高高速画面越不易糊；选「省电」更适合核显或 4K 分辨率")
+                                RichText::new(&loc.sc_opt_flow_desc)
                                     .size(11.0)
                                     .color(TEXT_MUTED),
                             );
@@ -1193,7 +1354,11 @@ impl FluidScaleApp {
                                 ui,
                                 "flow_preset_seg",
                                 &mut flow_preset,
-                                &[(0, "省电 (40%)"), (1, "均衡 (55%)"), (2, "精细 (80%)")],
+                                &[
+                                    (0, loc.sc_opt_flow_eco.as_str()),
+                                    (1, loc.sc_opt_flow_bal.as_str()),
+                                    (2, loc.sc_opt_flow_high.as_str()),
+                                ],
                             ) {
                                 self.cfg.gpu.base_flow_scale = match flow_preset {
                                     0 => 0.40,
@@ -1208,8 +1373,8 @@ impl FluidScaleApp {
                                 ui,
                                 "vram_alias_sw",
                                 &mut self.cfg.gpu.enable_vram_aliasing,
-                                "显存复用压缩",
-                                "自动合并复用中间缓存显存，减少显存峰值占用",
+                                &loc.sc_opt_vram,
+                                &loc.sc_opt_vram_desc,
                             ) {
                                 self.dirty = true;
                             }
@@ -1218,8 +1383,8 @@ impl FluidScaleApp {
                                 ui,
                                 "dedup_smooth_sw",
                                 &mut self.cfg.pacing.enable_dedup,
-                                "帧节奏防卡顿平滑",
-                                "自动过滤掉帧尖峰与游戏锁帧产生的重复画面，输出更均匀",
+                                &loc.sc_opt_pacing,
+                                &loc.sc_opt_pacing_desc,
                             ) {
                                 self.dirty = true;
                             }
@@ -1232,7 +1397,7 @@ impl FluidScaleApp {
                             let arrow = if self.show_advanced { "▾" } else { "▸" };
                             let hdr = ui.add(
                                 egui::Button::new(
-                                    RichText::new(format!("{arrow}  高级微调参数（一般保持默认即可）"))
+                                    RichText::new(format!("{arrow}  {}", loc.sc_adv_header))
                                         .size(12.5)
                                         .color(TEXT_SECONDARY),
                                 )
@@ -1245,14 +1410,18 @@ impl FluidScaleApp {
 
                             if self.show_advanced {
                                 ui.add_space(8.0);
-                                ui.label(RichText::new("图形接口").size(12.0).color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(&loc.sc_adv_backend)
+                                        .size(12.0)
+                                        .color(TEXT_MUTED),
+                                );
                                 ui.add_space(3.0);
                                 if segmented_control(
                                     ui,
                                     "adv_backend_seg",
                                     &mut self.cfg.gpu.backend,
                                     &[
-                                        ("auto".into(), "自动"),
+                                        ("auto".into(), loc.sc_adv_auto.as_str()),
                                         ("vulkan".into(), "Vulkan"),
                                         ("dx12".into(), "DirectX 12"),
                                     ],
@@ -1264,8 +1433,8 @@ impl FluidScaleApp {
                                     ui,
                                     "adv_dyn_flow",
                                     &mut self.cfg.gpu.dynamic_flow_scale,
-                                    "显卡满载时自动降精度保帧",
-                                    "检测到单帧耗时过高时临时略降光流分辨率，防止掉帧",
+                                    &loc.sc_adv_dyn_flow,
+                                    &loc.sc_adv_dyn_flow_desc,
                                 ) {
                                     self.dirty = true;
                                 }
@@ -1274,8 +1443,8 @@ impl FluidScaleApp {
                                     ui,
                                     "adv_etw",
                                     &mut self.cfg.pacing.enable_etw,
-                                    "高精度时钟与高优先级调度",
-                                    "启用高精度 QPC 帧间隔采样并提升显卡调度优先级（管理员模式效果更佳）",
+                                    &loc.sc_adv_etw,
+                                    &loc.sc_adv_etw_desc,
                                 ) {
                                     self.dirty = true;
                                 }
@@ -1284,13 +1453,13 @@ impl FluidScaleApp {
                                 if clean_slider_f32(
                                     ui,
                                     "adv_queue_depth",
-                                    "缓冲队列深度",
-                                    "越低延迟越小，越高画面节奏越稳",
+                                    &loc.sc_adv_queue,
+                                    &loc.sc_adv_queue_desc,
                                     &mut q,
                                     1.0,
                                     3.0,
                                     1,
-                                    "帧",
+                                    &loc.unit_frames,
                                 ) {
                                     self.cfg.pacing.queue_target = q as f64;
                                     self.dirty = true;
@@ -1299,8 +1468,8 @@ impl FluidScaleApp {
                                 if clean_slider_f32(
                                     ui,
                                     "adv_tile_thr",
-                                    "静止块跳过灵敏度",
-                                    "值越大跳过越多省电越多，过大可能导致细微动态变卡",
+                                    &loc.sc_adv_tile_thr,
+                                    &loc.sc_adv_tile_thr_desc,
                                     &mut self.cfg.gpu.tile_skip_threshold,
                                     0.0,
                                     0.025,
@@ -1318,13 +1487,14 @@ impl FluidScaleApp {
 
     /// Tab 2: Upgraded 4-Scene Pure-GPU Interactive A/B Comparison Lab!
     fn render_live_lab_tab(&mut self, ui: &mut Ui) {
+        let loc = self.loc();
         let Some(lab) = self.live_lab.as_mut() else {
             panel_card(ui, |ui| {
                 ui.label(
                     RichText::new(
                         self.live_lab_error
                             .as_deref()
-                            .unwrap_or("实时演示暂不可用"),
+                            .unwrap_or(&loc.lab_unavailable),
                     )
                     .color(SEMANTIC_DANGER),
                 );
@@ -1342,30 +1512,33 @@ impl FluidScaleApp {
                 // Top Clean Control Strip: 4 Scenes + Compare Mode + Input FPS + Speed
                 panel_card(ui, |ui| {
                     let inner_w = ui.available_width();
+                    let scene_opts = [
+                        (0u32, loc.lab_scene_0.as_str()),
+                        (1u32, loc.lab_scene_1.as_str()),
+                        (2u32, loc.lab_scene_2.as_str()),
+                        (3u32, loc.lab_scene_3.as_str()),
+                    ];
+                    let cmp_opts = [
+                        (2u32, loc.lab_cmp_fg.as_str()),
+                        (3u32, loc.lab_cmp_ui.as_str()),
+                        (1u32, loc.lab_cmp_heat.as_str()),
+                        (0u32, loc.lab_cmp_full.as_str()),
+                    ];
                     if wide {
                         let gap = 12.0;
-                        let left_w = ((inner_w - gap) * 0.51).max(260.0);
+                        let left_w = ((inner_w - gap) * 0.50).max(260.0);
                         let right_w = (inner_w - gap - left_w).max(240.0);
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = gap;
                             fixed_box(ui, left_w, |ui| {
                                 ui.label(
-                                    RichText::new("测试场景（切换体验不同极限工况）")
+                                    RichText::new(&loc.lab_scene_label)
                                         .size(11.8)
                                         .color(TEXT_MUTED),
                                 );
                                 ui.add_space(3.0);
-                                if segmented_control(
-                                    ui,
-                                    "lab_scene_seg",
-                                    &mut lab.scene_id,
-                                    &[
-                                        (0, "高速夜行公路"),
-                                        (1, "FPS 甩枪准星"),
-                                        (2, "RPG 半静止省电"),
-                                        (3, "清晰度靶图"),
-                                    ],
-                                ) {
+                                if segmented_control(ui, "lab_scene_seg", &mut lab.scene_id, &scene_opts)
+                                {
                                     lab.compare_mode = match lab.scene_id {
                                         0 => 2,
                                         1 => 3,
@@ -1377,7 +1550,7 @@ impl FluidScaleApp {
 
                             fixed_box(ui, right_w, |ui| {
                                 ui.label(
-                                    RichText::new("左右拉帘对比模式（拖动画面中线直接对比）")
+                                    RichText::new(&loc.lab_compare_label)
                                         .size(11.8)
                                         .color(TEXT_MUTED),
                                 );
@@ -1386,33 +1559,18 @@ impl FluidScaleApp {
                                     ui,
                                     "lab_compare_seg",
                                     &mut lab.compare_mode,
-                                    &[
-                                        (2, "原生低帧 vs 补帧"),
-                                        (3, "无保护 vs 防果冻"),
-                                        (1, "省算力热力透视"),
-                                        (0, "全屏效果"),
-                                    ],
+                                    &cmp_opts,
                                 );
                             });
                         });
                     } else {
                         ui.label(
-                            RichText::new("测试场景（切换体验不同极限工况）")
+                            RichText::new(&loc.lab_scene_label)
                                 .size(11.8)
                                 .color(TEXT_MUTED),
                         );
                         ui.add_space(3.0);
-                        if segmented_control(
-                            ui,
-                            "lab_scene_seg",
-                            &mut lab.scene_id,
-                            &[
-                                (0, "高速夜行公路"),
-                                (1, "FPS 甩枪准星"),
-                                (2, "RPG 半静止省电"),
-                                (3, "清晰度靶图"),
-                            ],
-                        ) {
+                        if segmented_control(ui, "lab_scene_seg", &mut lab.scene_id, &scene_opts) {
                             lab.compare_mode = match lab.scene_id {
                                 0 => 2,
                                 1 => 3,
@@ -1422,28 +1580,22 @@ impl FluidScaleApp {
                         }
                         ui.add_space(8.0);
                         ui.label(
-                            RichText::new("左右拉帘对比模式（拖动画面中线直接对比）")
+                            RichText::new(&loc.lab_compare_label)
                                 .size(11.8)
                                 .color(TEXT_MUTED),
                         );
                         ui.add_space(3.0);
-                        segmented_control(
-                            ui,
-                            "lab_compare_seg",
-                            &mut lab.compare_mode,
-                            &[
-                                (2, "原生低帧 vs 补帧"),
-                                (3, "无保护 vs 防果冻"),
-                                (1, "省算力热力透视"),
-                                (0, "全屏效果"),
-                            ],
-                        );
+                        segmented_control(ui, "lab_compare_seg", &mut lab.compare_mode, &cmp_opts);
                     }
 
                     ui.add_space(8.0);
 
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("模拟游戏原帧率:").size(12.0).color(TEXT_MUTED));
+                        ui.label(
+                            RichText::new(&loc.lab_input_fps)
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
                         fixed_box(ui, 198.0, |ui| {
                             segmented_control(
                                 ui,
@@ -1454,8 +1606,12 @@ impl FluidScaleApp {
                         });
 
                         ui.add_space(8.0);
-                        ui.label(RichText::new("运动速度:").size(12.0).color(TEXT_MUTED));
-                        fixed_box(ui, 138.0, |ui| {
+                        ui.label(
+                            RichText::new(&loc.lab_motion_speed)
+                                .size(12.0)
+                                .color(TEXT_MUTED),
+                        );
+                        fixed_box(ui, 148.0, |ui| {
                             let mut spd = if lab.motion_speed < 0.8 {
                                 0u8
                             } else if lab.motion_speed < 1.3 {
@@ -1467,7 +1623,11 @@ impl FluidScaleApp {
                                 ui,
                                 "lab_spd_seg",
                                 &mut spd,
-                                &[(0, "慢"), (1, "中"), (2, "快")],
+                                &[
+                                    (0, loc.spd_slow.as_str()),
+                                    (1, loc.spd_med.as_str()),
+                                    (2, loc.spd_fast.as_str()),
+                                ],
                             ) {
                                 lab.motion_speed = match spd {
                                     0 => 0.55,
@@ -1478,14 +1638,23 @@ impl FluidScaleApp {
                         });
 
                         ui.add_space(8.0);
-                        if ghost_button(ui, "模拟镜头瞬切", false, true) {
+                        if ghost_button(ui, &loc.lab_btn_cut, false, true) {
                             lab.trigger_scene_cut = true;
                         }
-                        if ghost_button(ui, if lab.paused { "继续" } else { "暂停" }, lab.paused, true) {
+                        if ghost_button(
+                            ui,
+                            if lab.paused {
+                                &loc.lab_btn_resume
+                            } else {
+                                &loc.lab_btn_pause
+                            },
+                            lab.paused,
+                            true,
+                        ) {
                             lab.paused = !lab.paused;
                         }
                         if self.cfg.frame_gen.mode.eq_ignore_ascii_case("off") {
-                            inline_tag(ui, "状态", "补帧已关闭", false);
+                            inline_tag(ui, &loc.lab_tag_status, &loc.lab_fg_is_off, false);
                         }
                     });
                 });
@@ -1501,10 +1670,10 @@ impl FluidScaleApp {
                         panel_card(ui, |ui| {
                             let inner_w = ui.available_width().max(200.0);
                             let hint = match lab.scene_id {
-                                0 => "观察点：左侧为原生卡顿低帧，右侧为实时补帧；拖动中线观察路灯、车道线与左下仪表盘流畅度差异",
-                                1 => "观察点：高楼窗格高速横扫屏幕，拖动中线经过中心 1px 十字准星与左下血条，对比有无防果冻保护清晰度",
-                                2 => "观察点：上方夜空与底部技能栏完全静止，热力模式下暗色区域已自动跳过光流计算，右侧看省算力比例",
-                                _ => "观察点：观察旋转辐射靶图与右侧斜线光栅的流畅度与边缘锐利度（可在「缩放与补帧」调整锐化强度）",
+                                0 => &loc.lab_hint_0,
+                                1 => &loc.lab_hint_1,
+                                2 => &loc.lab_hint_2,
+                                _ => &loc.lab_hint_3,
                             };
                             ui.label(RichText::new(hint).size(11.6).color(TEXT_SECONDARY));
                             ui.add_space(6.0);
@@ -1574,14 +1743,18 @@ impl FluidScaleApp {
                                 );
 
                                 let left_txt = match lab.compare_mode {
-                                    2 => format!("原生未补帧 ({} FPS)", lab.simulated_input_fps),
-                                    3 => "无界面防果冻保护".into(),
-                                    _ => "透视：蓝=锁定界面 · 暗=已跳过".into(),
+                                    2 => fmt1(&loc.lab_chip_native, "fps", lab.simulated_input_fps),
+                                    3 => loc.lab_chip_noui.clone(),
+                                    _ => loc.lab_chip_heat.clone(),
                                 };
                                 let right_txt = match lab.compare_mode {
-                                    2 => format!("FluidScale 补帧 ({:.0} FPS)", lab.output_fps()),
-                                    3 => "开启界面防果冻保护".into(),
-                                    _ => "FluidScale 正常画面".into(),
+                                    2 => fmt1(
+                                        &loc.lab_chip_fg,
+                                        "fps",
+                                        format!("{:.0}", lab.output_fps()),
+                                    ),
+                                    3 => loc.lab_chip_ui.clone(),
+                                    _ => loc.lab_chip_normal.clone(),
                                 };
                                 paint_clean_chip(
                                     painter,
@@ -1603,20 +1776,20 @@ impl FluidScaleApp {
                 let render_telemetry = |ui: &mut Ui, lab: &LiveGpuLab, card_w: f32| {
                     fixed_box(ui, card_w, |ui| {
                         panel_card(ui, |ui| {
-                            section_heading(ui, "实时运行数据", "由当前显卡计算后实时回传");
+                            section_heading(ui, &loc.lab_telem_title, &loc.lab_telem_desc);
                             ui.columns(2, |cols| {
                                 stat_box(
                                     &mut cols[0],
-                                    "静止块省算力",
+                                    &loc.stat_tile_skip,
                                     &format!("{:.1}%", lab.latest_skipped_pct),
-                                    "跳过无变化区块",
+                                    &loc.stat_tile_skip_sub,
                                     true,
                                 );
                                 stat_box(
                                     &mut cols[1],
-                                    "原帧 / 补帧",
+                                    &loc.stat_fps_pair,
                                     &format!("{:.0}/{:.0}", lab.captured_fps(), lab.output_fps()),
-                                    "实时帧率对比",
+                                    &loc.stat_fps_pair_sub,
                                     false,
                                 );
                             });
@@ -1624,19 +1797,25 @@ impl FluidScaleApp {
                             ui.columns(2, |cols| {
                                 stat_box(
                                     &mut cols[0],
-                                    "显存占用",
+                                    &loc.stat_vram,
                                     &format!("{:.1} MB", lab.latest_aliased_mb),
-                                    &format!("复用省 {:.1}%", lab.latest_vram_saved_pct),
+                                    &fmt1(
+                                        &loc.stat_vram_saved,
+                                        "pct",
+                                        format!("{:.1}", lab.latest_vram_saved_pct),
+                                    ),
                                     false,
                                 );
                                 stat_box(
                                     &mut cols[1],
-                                    "GPU 耗时",
+                                    &loc.stat_gpu_ms,
                                     &format!("{:.2} ms", lab.latest_gpu_ms),
-                                    &format!(
-                                        "光流 {:.0}% · 切镜 {} 次",
-                                        lab.current_flow_scale() * 100.0,
-                                        lab.latest_scene_cuts
+                                    &fmt2(
+                                        &loc.stat_gpu_sub,
+                                        "flow",
+                                        format!("{:.0}", lab.current_flow_scale() * 100.0),
+                                        "cuts",
+                                        lab.latest_scene_cuts,
                                     ),
                                     false,
                                 );
@@ -1645,7 +1824,7 @@ impl FluidScaleApp {
                             ui.add_space(10.0);
                             clean_sparkline(
                                 ui,
-                                "静止块跳过比例 (%)",
+                                &loc.spark_skip_title,
                                 &lab.tile_skip_history,
                                 0.0,
                                 100.0,
@@ -1655,7 +1834,7 @@ impl FluidScaleApp {
                             ui.add_space(8.0);
                             clean_sparkline(
                                 ui,
-                                "单帧 GPU 计算耗时 (ms)",
+                                &loc.spark_ms_title,
                                 &lab.gpu_ms_history,
                                 0.0,
                                 10.0,
@@ -1684,6 +1863,7 @@ impl FluidScaleApp {
     }
 
     fn render_hud_editor_tab(&mut self, ui: &mut Ui) {
+        let loc = self.loc();
         if self.cfg.profiles.get(self.selected_profile_idx).is_none() {
             return;
         }
@@ -1695,29 +1875,29 @@ impl FluidScaleApp {
                     panel_card(ui, |ui| {
                         section_heading(
                             ui,
-                            &format!("固定界面保护框选 · {}", profile.name),
-                            "直接用鼠标在下方画面拖拽框出小地图、血条或准星，这些区域将被强制锁定不参与补帧变形（最多 4 个）",
+                            &fmt1(&loc.hud_title, "profile", &profile.name),
+                            &loc.hud_desc,
                         );
                         ui.horizontal_wrapped(|ui| {
                             let can_add = profile.hud_hints.len() < 4;
                             for (lbl, rect_v) in [
-                                ("+ 左下血条", [0.025_f32, 0.80, 0.245, 0.15]),
-                                ("+ 右上小地图", [0.80, 0.04, 0.18, 0.24]),
-                                ("+ 中心准星", [0.475, 0.465, 0.05, 0.07]),
-                                ("+ 底部字幕", [0.20, 0.85, 0.60, 0.11]),
+                                (loc.hud_add_hp.as_str(), [0.025_f32, 0.80, 0.245, 0.15]),
+                                (loc.hud_add_map.as_str(), [0.80, 0.04, 0.18, 0.24]),
+                                (loc.hud_add_aim.as_str(), [0.475, 0.465, 0.05, 0.07]),
+                                (loc.hud_add_sub.as_str(), [0.20, 0.85, 0.60, 0.11]),
                             ] {
                                 if ghost_button(ui, lbl, false, can_add) {
                                     profile.hud_hints.push(rect_v);
                                     self.dirty = true;
                                 }
                             }
-                            if danger_ghost_button(ui, "清空全部") {
+                            if danger_ghost_button(ui, &loc.hud_clear) {
                                 profile.hud_hints.clear();
                                 self.dirty = true;
                             }
                             inline_tag(
                                 ui,
-                                "保护区",
+                                &loc.hud_tag_zones,
                                 &format!("{}/4", profile.hud_hints.len()),
                                 !profile.hud_hints.is_empty(),
                             );
@@ -1752,6 +1932,7 @@ impl FluidScaleApp {
     }
 
     fn render_hud_canvas_card(&mut self, ui: &mut Ui) {
+        let loc = self.loc();
         panel_card(ui, |ui| {
             let canvas_w = ui.available_width().max(240.0);
             let canvas_h = canvas_w * 9.0 / 16.0;
@@ -1834,7 +2015,7 @@ impl FluidScaleApp {
                     painter.text(
                         min + Vec2::new(6.0, 4.0),
                         Align2::LEFT_TOP,
-                        format!("保护区 {}", idx + 1),
+                        fmt1(&loc.hud_zone_n, "n", idx + 1),
                         FontId::proportional(11.0),
                         Color32::WHITE,
                     );
@@ -1844,12 +2025,13 @@ impl FluidScaleApp {
     }
 
     fn render_hud_list_card(&mut self, ui: &mut Ui) {
+        let loc = self.loc();
         panel_card(ui, |ui| {
-            section_heading(ui, "已添加的保护区", "坐标按画面比例自动适配不同分辨率");
+            section_heading(ui, &loc.hud_list_title, &loc.hud_list_desc);
             let mut del_idx = None;
             if let Some(p) = self.cfg.profiles.get_mut(self.selected_profile_idx) {
                 if p.hud_hints.is_empty() {
-                    ui.label(RichText::new("暂无保护区，可在左侧画面拖动框选。").color(TEXT_MUTED));
+                    ui.label(RichText::new(&loc.hud_list_empty).color(TEXT_MUTED));
                 }
                 for (i, h) in p.hud_hints.iter().enumerate() {
                     Frame::NONE
@@ -1859,10 +2041,14 @@ impl FluidScaleApp {
                         .inner_margin(Margin::same(9))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new(format!("保护区 {}", i + 1)).strong());
+                                ui.label(
+                                    RichText::new(fmt1(&loc.hud_zone_n, "n", i + 1)).strong(),
+                                );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui
-                                        .small_button(RichText::new("移除").color(SEMANTIC_DANGER))
+                                        .small_button(
+                                            RichText::new(&loc.btn_remove).color(SEMANTIC_DANGER),
+                                        )
                                         .clicked()
                                     {
                                         del_idx = Some(i);
@@ -1870,12 +2056,16 @@ impl FluidScaleApp {
                                 });
                             });
                             ui.label(
-                                RichText::new(format!(
-                                    "位置 ({:.0}%, {:.0}%) · 大小 {:.0}%×{:.0}%",
-                                    h[0] * 100.0,
-                                    h[1] * 100.0,
-                                    h[2] * 100.0,
-                                    h[3] * 100.0
+                                RichText::new(fmt4(
+                                    &loc.hud_pos_fmt,
+                                    "x",
+                                    format!("{:.0}", h[0] * 100.0),
+                                    "y",
+                                    format!("{:.0}", h[1] * 100.0),
+                                    "w",
+                                    format!("{:.0}", h[2] * 100.0),
+                                    "h",
+                                    format!("{:.0}", h[3] * 100.0),
                                 ))
                                 .size(11.2)
                                 .color(TEXT_MUTED),
@@ -1892,40 +2082,54 @@ impl FluidScaleApp {
     }
 
     fn render_capture_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let loc = self.loc();
         ScrollArea::vertical()
             .id_salt("min_capture_scroll")
             .show(ui, |ui| {
                 ui.columns(2, |cols| {
                     cols[0].vertical(|ui| {
                         panel_card(ui, |ui| {
-                            section_heading(
-                                ui,
-                                "游戏窗口捕获设置",
-                                "不注入游戏进程，兼容各类反作弊；自动开启防套娃与置顶鼠标穿透",
-                            );
+                            section_heading(ui, &loc.cap_title, &loc.cap_desc);
 
-                            ui.label(RichText::new("启动时捕获哪个窗口").size(12.2).color(TEXT_SECONDARY));
+                            ui.label(
+                                RichText::new(&loc.cap_target_label)
+                                    .size(12.2)
+                                    .color(TEXT_SECONDARY),
+                            );
                             ui.add_space(4.0);
                             segmented_control(
                                 ui,
                                 "cap_mode_seg",
                                 &mut self.target_mode,
                                 &[
-                                    (TargetSelectMode::ForegroundCountdown, "自动抓前台窗口 (倒计时)"),
-                                    (TargetSelectMode::ExplicitWindow, "锁定右侧选中的窗口"),
+                                    (
+                                        TargetSelectMode::ForegroundCountdown,
+                                        loc.cap_target_fg.as_str(),
+                                    ),
+                                    (
+                                        TargetSelectMode::ExplicitWindow,
+                                        loc.cap_target_explicit.as_str(),
+                                    ),
                                 ],
                             );
 
                             if self.target_mode == TargetSelectMode::ForegroundCountdown {
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("切换窗口倒计时:").size(12.0).color(TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(&loc.cap_cd_label)
+                                            .size(12.0)
+                                            .color(TEXT_MUTED),
+                                    );
+                                    let s3 = fmt1(&loc.unit_sec, "s", 3);
+                                    let s5 = fmt1(&loc.unit_sec, "s", 5);
+                                    let s8 = fmt1(&loc.unit_sec, "s", 8);
                                     fixed_box(ui, 198.0, |ui| {
                                         if segmented_control(
                                             ui,
                                             "cap_cd_seg",
                                             &mut self.cfg.capture.countdown_secs,
-                                            &[(3, "3 秒"), (5, "5 秒"), (8, "8 秒")],
+                                            &[(3, s3.as_str()), (5, s5.as_str()), (8, s8.as_str())],
                                         ) {
                                             self.dirty = true;
                                         }
@@ -1934,31 +2138,39 @@ impl FluidScaleApp {
                             }
 
                             ui.add_space(12.0);
-                            ui.label(RichText::new("画面捕获方式").size(12.2).color(TEXT_SECONDARY));
+                            ui.label(
+                                RichText::new(&loc.cap_api_label)
+                                    .size(12.2)
+                                    .color(TEXT_SECONDARY),
+                            );
                             ui.add_space(4.0);
                             if segmented_control(
                                 ui,
                                 "cap_api_seg",
                                 &mut self.cfg.capture.api,
                                 &[
-                                    ("dxgi".into(), "DXGI 桌面复制（推荐）"),
-                                    ("window_gdi".into(), "单窗口兼容模式"),
+                                    ("dxgi".into(), loc.cap_api_dxgi.as_str()),
+                                    ("window_gdi".into(), loc.cap_api_gdi.as_str()),
                                 ],
                             ) {
                                 self.dirty = true;
                             }
 
                             ui.add_space(12.0);
-                            ui.label(RichText::new("画面同步方式").size(12.2).color(TEXT_SECONDARY));
+                            ui.label(
+                                RichText::new(&loc.cap_present_label)
+                                    .size(12.2)
+                                    .color(TEXT_SECONDARY),
+                            );
                             ui.add_space(4.0);
                             if segmented_control(
                                 ui,
                                 "present_seg",
                                 &mut self.cfg.capture.present_mode,
                                 &[
-                                    ("mailbox".into(), "低延迟防撕裂"),
-                                    ("fifo".into(), "垂直同步"),
-                                    ("immediate".into(), "允许撕裂极限延迟"),
+                                    ("mailbox".into(), loc.cap_present_mailbox.as_str()),
+                                    ("fifo".into(), loc.cap_present_fifo.as_str()),
+                                    ("immediate".into(), loc.cap_present_immediate.as_str()),
                                 ],
                             ) {
                                 self.dirty = true;
@@ -1967,15 +2179,15 @@ impl FluidScaleApp {
                             ui.add_space(14.0);
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new("全局开关快捷键（点击即可实时更换）")
+                                    RichText::new(&loc.cap_hotkey_label)
                                         .size(12.2)
                                         .color(TEXT_SECONDARY),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if self._hotkey.is_registered() {
-                                        status_pill(ui, "热键已生效", SEMANTIC_OK, None);
+                                        status_pill(ui, &loc.cap_hotkey_ok, SEMANTIC_OK, None);
                                     } else {
-                                        status_pill(ui, "热键被占用，请换键", SEMANTIC_WARN, None);
+                                        status_pill(ui, &loc.cap_hotkey_busy, SEMANTIC_WARN, None);
                                     }
                                 });
                             });
@@ -2011,7 +2223,11 @@ impl FluidScaleApp {
                             }
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("当前组合:").size(11.5).color(TEXT_MUTED));
+                                ui.label(
+                                    RichText::new(&loc.cap_hotkey_cur)
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
                                 if self.cfg.capture.hotkey_ctrl {
                                     keycap_badge(ui, "Ctrl");
                                     ui.label(RichText::new("+").color(TEXT_MUTED));
@@ -2033,16 +2249,20 @@ impl FluidScaleApp {
                                 .profiles
                                 .get(self.selected_profile_idx)
                                 .map(|p| p.name.clone())
-                                .unwrap_or_else(|| "默认配置".into());
+                                .unwrap_or_else(|| loc.default_profile.clone());
                             section_heading(
                                 ui,
-                                &format!("配置档自动触发 · {prof_name}"),
-                                "切到匹配的游戏窗口时自动启动缩放，无需手动按热键",
+                                &fmt1(&loc.cap_auto_title, "profile", prof_name),
+                                &loc.cap_auto_desc,
                             );
                             if let Some(p) = self.cfg.profiles.get_mut(self.selected_profile_idx) {
                                 let is_default = self.selected_profile_idx == 0;
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new("窗口关键词:").size(12.0).color(TEXT_MUTED));
+                                    ui.label(
+                                        RichText::new(&loc.cap_auto_pattern)
+                                            .size(12.0)
+                                            .color(TEXT_MUTED),
+                                    );
                                     if ui
                                         .add_enabled(
                                             !is_default,
@@ -2056,7 +2276,7 @@ impl FluidScaleApp {
                                 });
                                 if is_default {
                                     ui.label(
-                                        RichText::new("默认配置档作用于所有游戏；如需按游戏自动开启，请在左侧「+ 新建」专属配置档。")
+                                        RichText::new(&loc.cap_auto_default_note)
                                             .size(11.0)
                                             .color(TEXT_MUTED),
                                     );
@@ -2066,8 +2286,8 @@ impl FluidScaleApp {
                                         ui,
                                         "prof_auto_scale_sw",
                                         &mut p.auto_scale,
-                                        "切到匹配窗口时自动开启缩放",
-                                        "后台每 0.8 秒轻量检测前台窗口标题，命中关键词即自动接管",
+                                        &loc.cap_auto_toggle,
+                                        &loc.cap_auto_toggle_desc,
                                     ) {
                                         self.dirty = true;
                                     }
@@ -2079,13 +2299,9 @@ impl FluidScaleApp {
                     cols[1].vertical(|ui| {
                         panel_card(ui, |ui| {
                             ui.horizontal(|ui| {
-                                section_heading(
-                                    ui,
-                                    "当前打开的窗口",
-                                    "点击任意一行即可锁定为目标窗口",
-                                );
+                                section_heading(ui, &loc.cap_win_title, &loc.cap_win_desc);
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ghost_button(ui, "刷新列表", false, true) {
+                                    if ghost_button(ui, &loc.cap_win_refresh, false, true) {
                                         self.visible_windows = list_visible_windows();
                                     }
                                 });
@@ -2097,7 +2313,7 @@ impl FluidScaleApp {
                                 .show(ui, |ui| {
                                     if self.visible_windows.is_empty() {
                                         ui.label(
-                                            RichText::new("未检测到其他可见窗口，可点击「刷新列表」重试。")
+                                            RichText::new(&loc.cap_win_empty)
                                                 .size(12.0)
                                                 .color(TEXT_MUTED),
                                         );
@@ -2157,19 +2373,16 @@ impl FluidScaleApp {
     }
 
     fn render_diagnostics_tab(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let loc = self.loc();
         ScrollArea::vertical()
             .id_salt("min_diag_scroll")
             .show(ui, |ui| {
                 // Card 1: Dual-GPU Selector
                 panel_card(ui, |ui| {
-                    section_heading(
-                        ui,
-                        "运行显卡选择（支持双卡副卡补帧）",
-                        "若电脑有核显或副显卡，可指定副卡专门负责补帧，不占用主游戏卡性能",
-                    );
+                    section_heading(ui, &loc.diag_gpu_title, &loc.diag_gpu_desc);
                     ui.horizontal_wrapped(|ui| {
                         let is_auto = self.cfg.gpu.preferred_adapter.trim().is_empty();
-                        if ghost_button(ui, "自动选择高性能独显", is_auto, true) {
+                        if ghost_button(ui, &loc.diag_gpu_auto, is_auto, true) {
                             self.cfg.gpu.preferred_adapter.clear();
                             self.dirty = true;
                         }
@@ -2198,24 +2411,20 @@ impl FluidScaleApp {
                 // Card 2: Clean RenderGraph VRAM Aliasing Diagram
                 panel_card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        section_heading(
-                            ui,
-                            "显存复用原理示意图",
-                            "开启显存复用压缩后，不重叠的中间缓存将合并到同一块显存槽中",
-                        );
+                        section_heading(ui, &loc.diag_vram_title, &loc.diag_vram_desc);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if clean_toggle(
                                 ui,
                                 "diag_vram_sw",
                                 &mut self.cfg.gpu.enable_vram_aliasing,
-                                "显存复用压缩",
+                                &loc.sc_opt_vram,
                                 "",
                             ) {
                                 self.dirty = true;
                             }
                         });
                     });
-                    render_graph_gantt(ui, self.cfg.gpu.enable_vram_aliasing);
+                    render_graph_gantt(ui, self.cfg.gpu.enable_vram_aliasing, loc);
                 });
 
                 ui.add_space(12.0);
@@ -2223,17 +2432,13 @@ impl FluidScaleApp {
                 // Card 3: Real Hardware Benchmark
                 panel_card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        section_heading(
-                            ui,
-                            "显卡实机测速",
-                            "在当前显卡上真实跑一遍完整放大+补帧管线，测试极限吞吐与省电效果",
-                        );
+                        section_heading(ui, &loc.diag_bench_title, &loc.diag_bench_desc);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let btn = egui::Button::new(
                                 RichText::new(if self.bench_running {
-                                    "测速中..."
+                                    &loc.diag_bench_running
                                 } else {
-                                    "开始测速"
+                                    &loc.diag_bench_run
                                 })
                                 .strong()
                                 .color(Color32::WHITE),
@@ -2274,12 +2479,12 @@ impl FluidScaleApp {
                             clean_slider_int(
                                 ui,
                                 "bench_frames_sl",
-                                "测试帧数",
+                                &loc.diag_bench_frames,
                                 "",
                                 &mut self.bench_frames,
                                 20,
                                 180,
-                                "帧",
+                                &loc.unit_frames,
                             );
                         });
                     });
@@ -2298,31 +2503,35 @@ impl FluidScaleApp {
                         ui.columns(4, |cols| {
                             stat_box(
                                 &mut cols[0],
-                                "静止块省算力",
+                                &loc.stat_tile_skip,
                                 &format!("{:.1}%", r.tile_skipped_pct),
-                                "静态块自动跳过",
+                                &loc.diag_bench_skip_sub,
                                 true,
                             );
                             stat_box(
                                 &mut cols[1],
-                                "显存占用",
+                                &loc.stat_vram,
                                 &format!("{:.1} MB", r.aliased_vram_mb),
-                                &format!("比未复用省 {:.1}%", r.vram_saved_pct),
+                                &fmt1(
+                                    &loc.diag_bench_vram_sub,
+                                    "pct",
+                                    format!("{:.1}", r.vram_saved_pct),
+                                ),
                                 false,
                             );
                             let cap_fps = 1000.0 / r.avg_gpu_ms_per_out_frame.max(0.01);
                             stat_box(
                                 &mut cols[2],
-                                "单帧耗时",
+                                &loc.diag_bench_ms,
                                 &format!("{:.2} ms", r.avg_gpu_ms_per_out_frame),
-                                &format!("理论上限 ~{cap_fps:.0} FPS"),
+                                &fmt1(&loc.diag_bench_cap, "fps", format!("{cap_fps:.0}")),
                                 true,
                             );
                             stat_box(
                                 &mut cols[3],
-                                "瞬切拦截",
-                                &format!("{} 次", r.scene_cuts_caught),
-                                "切镜防撕裂生效",
+                                &loc.diag_bench_cuts,
+                                &fmt1(&loc.diag_bench_cuts_val, "n", r.scene_cuts_caught),
+                                &loc.diag_bench_cuts_sub,
                                 false,
                             );
                         });
@@ -2348,7 +2557,8 @@ impl eframe::App for FluidScaleApp {
 
         self.poll_auto_scale_profiles(now);
 
-        if let Some(event) = self.overlay.poll(&self.cfg, &self.cfg_path) {
+        let loc = self.loc();
+        if let Some(event) = self.overlay.poll(&self.cfg, &self.cfg_path, loc) {
             match event {
                 Ok(msg) => self.set_toast(msg, SEMANTIC_OK),
                 Err(e) => self.set_toast(format!("{e}"), SEMANTIC_DANGER),
@@ -2362,15 +2572,20 @@ impl eframe::App for FluidScaleApp {
                 match result {
                     Ok(rep) => {
                         self.set_toast(
-                            format!(
-                                "测速完成：单帧 {:.2} ms · 省算力 {:.1}%",
-                                rep.avg_gpu_ms_per_out_frame, rep.tile_skipped_pct
+                            fmt2(
+                                &loc.toast_bench_done,
+                                "ms",
+                                format!("{:.2}", rep.avg_gpu_ms_per_out_frame),
+                                "skip",
+                                format!("{:.1}", rep.tile_skipped_pct),
                             ),
                             SEMANTIC_OK,
                         );
                         self.last_bench = Some(rep);
                     }
-                    Err(e) => self.set_toast(format!("测速失败: {e}"), SEMANTIC_DANGER),
+                    Err(e) => {
+                        self.set_toast(format!("{}: {e}", loc.toast_bench_failed), SEMANTIC_DANGER)
+                    }
                 }
             }
         }
@@ -2482,73 +2697,130 @@ mod layout_tests {
 
     #[test]
     fn live_lab_layout_never_clips_horizontally_or_vertically() {
-        for (win_w, win_h) in [(1240.0_f32, 790.0_f32), (980.0_f32, 640.0_f32)] {
-            let ctx = egui::Context::default();
-            theme::apply_minimal_theme(&ctx);
-            let mut scene_id = 0u32;
-            let mut compare_mode = 2u32;
-            let mut left_card_rect = Rect::NOTHING;
-            let mut right_card_rect = Rect::NOTHING;
-            let mut img_rect_out = Rect::NOTHING;
-            let mut central_rect = Rect::NOTHING;
+        for lang in Language::ALL {
+            let loc = lang.strings();
+            for (win_w, win_h) in [(1240.0_f32, 790.0_f32), (980.0_f32, 640.0_f32)] {
+                let ctx = egui::Context::default();
+                theme::apply_minimal_theme(&ctx);
+                let mut scene_id = 0u32;
+                let mut compare_mode = 2u32;
+                let mut left_card_rect = Rect::NOTHING;
+                let mut right_card_rect = Rect::NOTHING;
+                let mut img_rect_out = Rect::NOTHING;
+                let mut central_rect = Rect::NOTHING;
 
-            let raw_input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(win_w, win_h))),
-                ..Default::default()
-            };
+                let raw_input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(win_w, win_h))),
+                    ..Default::default()
+                };
 
-            let _ = ctx.run(raw_input, |ctx| {
-                TopBottomPanel::top("t").exact_height(60.0).show(ctx, |_| {});
-                egui::SidePanel::left("s").exact_width(232.0).show(ctx, |_| {});
-                egui::CentralPanel::default()
-                    .frame(Frame::NONE.fill(BG_CANVAS).inner_margin(Margin::same(18)))
-                    .show(ctx, |ui| {
-                        central_rect = ui.max_rect();
-                        let avail_w = ui.available_width();
-                        let visible_h = ui.available_height();
-                        let wide = avail_w >= 820.0;
+                let _ = ctx.run(raw_input, |ctx| {
+                    TopBottomPanel::top("t").exact_height(60.0).show(ctx, |_| {});
+                    egui::SidePanel::left("s").exact_width(232.0).show(ctx, |_| {});
+                    egui::CentralPanel::default()
+                        .frame(Frame::NONE.fill(BG_CANVAS).inner_margin(Margin::same(18)))
+                        .show(ctx, |ui| {
+                            central_rect = ui.max_rect();
+                            let avail_w = ui.available_width();
+                            let visible_h = ui.available_height();
+                            let wide = avail_w >= 820.0;
 
-                        panel_card(ui, |ui| {
-                            let inner_w = ui.available_width();
+                            panel_card(ui, |ui| {
+                                let inner_w = ui.available_width();
+                                if wide {
+                                    let gap = 12.0;
+                                    let left_w = ((inner_w - gap) * 0.50).max(260.0);
+                                    let right_w = (inner_w - gap - left_w).max(240.0);
+                                    ui.horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = gap;
+                                        fixed_box(ui, left_w, |ui| {
+                                            let r = ui.max_rect();
+                                            assert!(r.width() <= left_w + 1.0);
+                                            segmented_control(
+                                                ui,
+                                                "test_sc",
+                                                &mut scene_id,
+                                                &[
+                                                    (0, loc.lab_scene_0.as_str()),
+                                                    (1, loc.lab_scene_1.as_str()),
+                                                    (2, loc.lab_scene_2.as_str()),
+                                                    (3, loc.lab_scene_3.as_str()),
+                                                ],
+                                            );
+                                        });
+                                        fixed_box(ui, right_w, |ui| {
+                                            segmented_control(
+                                                ui,
+                                                "test_cm",
+                                                &mut compare_mode,
+                                                &[
+                                                    (2, loc.lab_cmp_fg.as_str()),
+                                                    (3, loc.lab_cmp_ui.as_str()),
+                                                    (1, loc.lab_cmp_heat.as_str()),
+                                                    (0, loc.lab_cmp_full.as_str()),
+                                                ],
+                                            );
+                                        });
+                                    });
+                                }
+                            });
+
+                            ui.add_space(10.0);
+                            let top_strip_used = if wide { 142.0 } else { 205.0 };
+                            let max_img_h = (visible_h - top_strip_used - 74.0).clamp(220.0, 560.0);
+
                             if wide {
                                 let gap = 12.0;
-                                let left_w = ((inner_w - gap) * 0.51).max(260.0);
-                                let right_w = (inner_w - gap - left_w).max(240.0);
+                                let side_w = (avail_w * 0.30).clamp(260.0, 304.0);
+                                let left_card_w = (avail_w - side_w - gap).max(400.0);
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = gap;
-                                    fixed_box(ui, left_w, |ui| {
-                                        let r = ui.max_rect();
-                                        assert!(r.width() <= left_w + 1.0);
-                                        segmented_control(
-                                            ui,
-                                            "test_sc",
-                                            &mut scene_id,
-                                            &[(0, "A"), (1, "B"), (2, "C"), (3, "D")],
-                                        );
+                                    fixed_box(ui, left_card_w, |ui| {
+                                        panel_card(ui, |ui| {
+                                            let inner_w = ui.available_width();
+                                            let aspect = 16.0_f32 / 9.0;
+                                            let mut vp_w = inner_w;
+                                            let mut vp_h = vp_w / aspect;
+                                            if vp_h > max_img_h {
+                                                vp_h = max_img_h;
+                                                vp_w = (vp_h * aspect).min(inner_w);
+                                            }
+                                            let (slot, _) = ui.allocate_exact_size(
+                                                Vec2::new(inner_w, vp_h),
+                                                Sense::hover(),
+                                            );
+                                            let x_pad = ((inner_w - vp_w) * 0.5).max(0.0);
+                                            img_rect_out = Rect::from_min_size(
+                                                Pos2::new(slot.left() + x_pad, slot.top()),
+                                                Vec2::new(vp_w, vp_h),
+                                            );
+                                        });
+                                        left_card_rect = ui.min_rect();
                                     });
-                                    fixed_box(ui, right_w, |ui| {
-                                        segmented_control(
-                                            ui,
-                                            "test_cm",
-                                            &mut compare_mode,
-                                            &[(2, "1"), (3, "2"), (1, "3"), (0, "4")],
-                                        );
+                                    fixed_box(ui, side_w, |ui| {
+                                        panel_card(ui, |ui| {
+                                            ui.columns(2, |cols| {
+                                                stat_box(
+                                                    &mut cols[0],
+                                                    &loc.stat_tile_skip,
+                                                    "50.0%",
+                                                    &loc.stat_tile_skip_sub,
+                                                    true,
+                                                );
+                                                stat_box(
+                                                    &mut cols[1],
+                                                    &loc.stat_fps_pair,
+                                                    "20/60",
+                                                    &loc.stat_fps_pair_sub,
+                                                    false,
+                                                );
+                                            });
+                                        });
+                                        right_card_rect = ui.min_rect();
                                     });
                                 });
-                            }
-                        });
-
-                        ui.add_space(10.0);
-                        let top_strip_used = if wide { 142.0 } else { 205.0 };
-                        let max_img_h = (visible_h - top_strip_used - 74.0).clamp(220.0, 560.0);
-
-                        if wide {
-                            let gap = 12.0;
-                            let side_w = (avail_w * 0.30).clamp(260.0, 304.0);
-                            let left_card_w = (avail_w - side_w - gap).max(400.0);
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                fixed_box(ui, left_card_w, |ui| {
+                            } else {
+                                fixed_box(ui, avail_w, |ui| {
                                     panel_card(ui, |ui| {
                                         let inner_w = ui.available_width();
                                         let aspect = 16.0_f32 / 9.0;
@@ -2570,59 +2842,24 @@ mod layout_tests {
                                     });
                                     left_card_rect = ui.min_rect();
                                 });
-                                fixed_box(ui, side_w, |ui| {
-                                    panel_card(ui, |ui| {
-                                        ui.columns(2, |cols| {
-                                            stat_box(&mut cols[0], "A", "50%", "sub", true);
-                                            stat_box(&mut cols[1], "B", "20/60", "sub", false);
-                                        });
-                                    });
-                                    right_card_rect = ui.min_rect();
-                                });
-                            });
-                        } else {
-                            fixed_box(ui, avail_w, |ui| {
-                                panel_card(ui, |ui| {
-                                    let inner_w = ui.available_width();
-                                    let aspect = 16.0_f32 / 9.0;
-                                    let mut vp_w = inner_w;
-                                    let mut vp_h = vp_w / aspect;
-                                    if vp_h > max_img_h {
-                                        vp_h = max_img_h;
-                                        vp_w = (vp_h * aspect).min(inner_w);
-                                    }
-                                    let (slot, _) = ui.allocate_exact_size(
-                                        Vec2::new(inner_w, vp_h),
-                                        Sense::hover(),
-                                    );
-                                    let x_pad = ((inner_w - vp_w) * 0.5).max(0.0);
-                                    img_rect_out = Rect::from_min_size(
-                                        Pos2::new(slot.left() + x_pad, slot.top()),
-                                        Vec2::new(vp_w, vp_h),
-                                    );
-                                });
-                                left_card_rect = ui.min_rect();
-                            });
-                        }
-                    });
-            });
+                            }
+                        });
+                });
 
-            println!(
-                "Layout test {win_w}x{win_h}: central={central_rect:?} img={img_rect_out:?} left_card={left_card_rect:?} right_card={right_card_rect:?}"
-            );
-            assert!(
-                img_rect_out.right() <= central_rect.right() + 1.5,
-                "Video clipped horizontally at {win_w}x{win_h}: img={img_rect_out:?} central={central_rect:?}"
-            );
-            assert!(
-                img_rect_out.bottom() <= central_rect.bottom() + 1.5,
-                "Video clipped vertically at {win_w}x{win_h}: img={img_rect_out:?} central={central_rect:?}"
-            );
-            if right_card_rect != Rect::NOTHING {
                 assert!(
-                    right_card_rect.right() <= central_rect.right() + 1.5,
-                    "Telemetry clipped horizontally at {win_w}x{win_h}: right={right_card_rect:?} central={central_rect:?}"
+                    img_rect_out.right() <= central_rect.right() + 1.5,
+                    "[{lang:?}] Video clipped horizontally at {win_w}x{win_h}: img={img_rect_out:?} central={central_rect:?}"
                 );
+                assert!(
+                    img_rect_out.bottom() <= central_rect.bottom() + 1.5,
+                    "[{lang:?}] Video clipped vertically at {win_w}x{win_h}: img={img_rect_out:?} central={central_rect:?}"
+                );
+                if right_card_rect != Rect::NOTHING {
+                    assert!(
+                        right_card_rect.right() <= central_rect.right() + 1.5,
+                        "[{lang:?}] Telemetry clipped horizontally at {win_w}x{win_h}: right={right_card_rect:?} central={central_rect:?}"
+                    );
+                }
             }
         }
     }

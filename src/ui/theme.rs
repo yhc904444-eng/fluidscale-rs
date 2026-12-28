@@ -6,13 +6,14 @@
 //! - Crisp spring toggle switches, smooth gliding segmented pills, clean slim sliders,
 //!   understated area sparklines, and clear RenderGraph slot diagram.
 
+use crate::i18n::{Language, LocaleStrings};
 use egui::{
     Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Id,
     Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Style, Ui, Vec2, Visuals,
 };
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tracing::{info, warn};
 
 // Minimalist Monochrome Graphite Palette (deep architectural contrast)
@@ -33,43 +34,115 @@ pub const SEMANTIC_OK: Color32 = Color32::from_rgb(66, 196, 126);
 pub const SEMANTIC_WARN: Color32 = Color32::from_rgb(228, 168, 56);
 pub const SEMANTIC_DANGER: Color32 = Color32::from_rgb(229, 83, 101);
 
-/// Load Windows Chinese system font (Microsoft YaHei / SimHei).
-pub fn install_cjk_fonts(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let candidates = [
-        r"C:\Windows\Fonts\msyh.ttc",
-        r"C:\Windows\Fonts\msyh.ttf",
-        r"C:\Windows\Fonts\simhei.ttf",
-        r"C:\Windows\Fonts\msyhl.ttc",
-        r"C:\Windows\Fonts\simsun.ttc",
-    ];
+struct CachedSystemFonts {
+    latin: Option<Arc<FontData>>,
+    zh_cn: Option<Arc<FontData>>,
+    zh_tw: Option<Arc<FontData>>,
+    ja: Option<Arc<FontData>>,
+}
 
-    let mut loaded = false;
+fn load_first_font(candidates: &[&str], tag: &str) -> Option<Arc<FontData>> {
     for path_str in candidates {
         let p = Path::new(path_str);
         if p.exists() {
             if let Ok(bytes) = std::fs::read(p) {
-                fonts
-                    .font_data
-                    .insert("cjk_sys".to_owned(), Arc::new(FontData::from_owned(bytes)));
-                fonts
-                    .families
-                    .entry(FontFamily::Proportional)
-                    .or_default()
-                    .insert(0, "cjk_sys".to_owned());
-                fonts
-                    .families
-                    .entry(FontFamily::Monospace)
-                    .or_default()
-                    .push("cjk_sys".to_owned());
-                info!(font = path_str, "Loaded Windows CJK UI font");
-                loaded = true;
-                break;
+                info!(font = path_str, script = tag, "Loaded Windows UI font");
+                return Some(Arc::new(FontData::from_owned(bytes)));
             }
         }
     }
-    if !loaded {
-        warn!("No Windows CJK font found; Chinese glyphs may fall back");
+    None
+}
+
+fn cached_system_fonts() -> &'static CachedSystemFonts {
+    static CACHE: OnceLock<CachedSystemFonts> = OnceLock::new();
+    CACHE.get_or_init(|| CachedSystemFonts {
+        latin: load_first_font(
+            &[r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"],
+            "latin",
+        ),
+        zh_cn: load_first_font(
+            &[
+                r"C:\Windows\Fonts\msyh.ttc",
+                r"C:\Windows\Fonts\msyh.ttf",
+                r"C:\Windows\Fonts\simhei.ttf",
+                r"C:\Windows\Fonts\msyhl.ttc",
+                r"C:\Windows\Fonts\simsun.ttc",
+            ],
+            "zh-CN",
+        ),
+        zh_tw: load_first_font(
+            &[
+                r"C:\Windows\Fonts\msjh.ttc",
+                r"C:\Windows\Fonts\msjh.ttf",
+                r"C:\Windows\Fonts\mingliu.ttc",
+            ],
+            "zh-TW",
+        ),
+        ja: load_first_font(
+            &[
+                r"C:\Windows\Fonts\YuGothM.ttc",
+                r"C:\Windows\Fonts\YuGothR.ttc",
+                r"C:\Windows\Fonts\meiryo.ttc",
+                r"C:\Windows\Fonts\msgothic.ttc",
+            ],
+            "ja",
+        ),
+    })
+}
+
+/// Install a multi-script Windows font stack (Latin + Simplified/Traditional Chinese + Japanese)
+/// with the active UI language's native typeface prioritized first so all 4 scripts render crisply.
+pub fn install_cjk_fonts(ctx: &egui::Context, lang: Language) {
+    let cache = cached_system_fonts();
+    let mut fonts = FontDefinitions::default();
+
+    let order: [(&str, Option<&Arc<FontData>>); 4] = match lang {
+        Language::ZhCn => [
+            ("sys_zh_cn", cache.zh_cn.as_ref()),
+            ("sys_ja", cache.ja.as_ref()),
+            ("sys_zh_tw", cache.zh_tw.as_ref()),
+            ("sys_latin", cache.latin.as_ref()),
+        ],
+        Language::ZhTw => [
+            ("sys_zh_tw", cache.zh_tw.as_ref()),
+            ("sys_zh_cn", cache.zh_cn.as_ref()),
+            ("sys_ja", cache.ja.as_ref()),
+            ("sys_latin", cache.latin.as_ref()),
+        ],
+        Language::Ja => [
+            ("sys_ja", cache.ja.as_ref()),
+            ("sys_zh_cn", cache.zh_cn.as_ref()),
+            ("sys_zh_tw", cache.zh_tw.as_ref()),
+            ("sys_latin", cache.latin.as_ref()),
+        ],
+        Language::En => [
+            ("sys_latin", cache.latin.as_ref()),
+            ("sys_zh_cn", cache.zh_cn.as_ref()),
+            ("sys_ja", cache.ja.as_ref()),
+            ("sys_zh_tw", cache.zh_tw.as_ref()),
+        ],
+    };
+
+    let mut installed = Vec::new();
+    for (name, data_opt) in order {
+        if let Some(data) = data_opt {
+            fonts.font_data.insert(name.to_owned(), Arc::clone(data));
+            installed.push(name.to_owned());
+        }
+    }
+
+    if installed.is_empty() {
+        warn!("No Windows system UI fonts found; falling back to built-in egui fonts");
+    } else {
+        let prop = fonts.families.entry(FontFamily::Proportional).or_default();
+        for (i, name) in installed.iter().enumerate() {
+            prop.insert(i, name.clone());
+        }
+        let mono = fonts.families.entry(FontFamily::Monospace).or_default();
+        for name in &installed {
+            mono.push(name.clone());
+        }
     }
     ctx.set_fonts(fonts);
 }
@@ -636,7 +709,7 @@ pub fn clean_sparkline(
 }
 
 /// Clean monochrome RenderGraph Lifetime & VRAM Slot Aliasing diagram.
-pub fn render_graph_gantt(ui: &mut Ui, aliasing_enabled: bool) {
+pub fn render_graph_gantt(ui: &mut Ui, aliasing_enabled: bool, loc: &LocaleStrings) {
     let avail_w = ui.available_width().max(520.0);
     let h = 166.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, h), Sense::hover());
@@ -650,13 +723,13 @@ pub fn render_graph_gantt(ui: &mut Ui, aliasing_enabled: bool) {
         StrokeKind::Inside,
     );
 
-    let left_w = 108.0;
+    let left_w = 114.0;
     let top_h = 24.0;
-    let passes = ["捕获", "金字塔A", "金字塔B", "光流", "UI检测", "膨胀", "插帧合成", "超分锐化", "上屏"];
+    let passes = &loc.gantt_passes;
     let grid_left = rect.left() + left_w;
     let col_w = (rect.width() - left_w - 12.0) / passes.len() as f32;
 
-    for (i, &name) in passes.iter().enumerate() {
+    for (i, name) in passes.iter().enumerate() {
         let x = grid_left + i as f32 * col_w;
         painter.line_segment(
             [Pos2::new(x, rect.top() + top_h), Pos2::new(x, rect.bottom() - 6.0)],
@@ -666,7 +739,7 @@ pub fn render_graph_gantt(ui: &mut Ui, aliasing_enabled: bool) {
             Pos2::new(x + col_w * 0.5, rect.top() + 13.0),
             Align2::CENTER_CENTER,
             name,
-            FontId::proportional(10.0),
+            FontId::proportional(9.8),
             TEXT_MUTED,
         );
     }
@@ -674,26 +747,56 @@ pub fn render_graph_gantt(ui: &mut Ui, aliasing_enabled: bool) {
     let neutral_bar = Color32::from_rgb(76, 88, 108);
     let rows: Vec<(&str, Vec<(&str, usize, usize, Color32)>)> = if aliasing_enabled {
         vec![
-            ("显存槽 1", vec![("前帧金字塔", 1, 3, neutral_bar)]),
-            ("显存槽 2", vec![("当前金字塔", 2, 3, neutral_bar)]),
-            ("显存槽 3", vec![("光流矢量场", 3, 6, neutral_bar)]),
             (
-                "显存槽 4 (复用)",
+                loc.gantt_slot_1.as_str(),
+                vec![(loc.gantt_res_pyr_a.as_str(), 1, 3, neutral_bar)],
+            ),
+            (
+                loc.gantt_slot_2.as_str(),
+                vec![(loc.gantt_res_pyr_b.as_str(), 2, 3, neutral_bar)],
+            ),
+            (
+                loc.gantt_slot_3.as_str(),
+                vec![(loc.gantt_res_flow.as_str(), 3, 6, neutral_bar)],
+            ),
+            (
+                loc.gantt_slot_4_shared.as_str(),
                 vec![
-                    ("UI 掩码", 4, 5, ACCENT),
-                    ("插帧缓冲 (共享同槽)", 6, 7, ACCENT),
+                    (loc.gantt_res_ui.as_str(), 4, 5, ACCENT),
+                    (loc.gantt_res_synth_shared.as_str(), 6, 7, ACCENT),
                 ],
             ),
-            ("显存槽 5", vec![("最终输出", 7, 8, neutral_bar)]),
+            (
+                loc.gantt_slot_5.as_str(),
+                vec![(loc.gantt_res_out.as_str(), 7, 8, neutral_bar)],
+            ),
         ]
     } else {
         vec![
-            ("显存槽 1", vec![("前帧金字塔", 1, 3, neutral_bar)]),
-            ("显存槽 2", vec![("当前金字塔", 2, 3, neutral_bar)]),
-            ("显存槽 3", vec![("光流矢量场", 3, 6, neutral_bar)]),
-            ("显存槽 4 (独立)", vec![("UI 掩码", 4, 5, neutral_bar)]),
-            ("显存槽 5 (独立)", vec![("插帧缓冲", 6, 7, neutral_bar)]),
-            ("显存槽 6", vec![("最终输出", 7, 8, neutral_bar)]),
+            (
+                loc.gantt_slot_1.as_str(),
+                vec![(loc.gantt_res_pyr_a.as_str(), 1, 3, neutral_bar)],
+            ),
+            (
+                loc.gantt_slot_2.as_str(),
+                vec![(loc.gantt_res_pyr_b.as_str(), 2, 3, neutral_bar)],
+            ),
+            (
+                loc.gantt_slot_3.as_str(),
+                vec![(loc.gantt_res_flow.as_str(), 3, 6, neutral_bar)],
+            ),
+            (
+                loc.gantt_slot_4_indep.as_str(),
+                vec![(loc.gantt_res_ui.as_str(), 4, 5, neutral_bar)],
+            ),
+            (
+                loc.gantt_slot_5_indep.as_str(),
+                vec![(loc.gantt_res_synth.as_str(), 6, 7, neutral_bar)],
+            ),
+            (
+                loc.gantt_slot_6.as_str(),
+                vec![(loc.gantt_res_out.as_str(), 7, 8, neutral_bar)],
+            ),
         ]
     };
 
@@ -707,7 +810,7 @@ pub fn render_graph_gantt(ui: &mut Ui, aliasing_enabled: bool) {
             Pos2::new(rect.left() + 10.0, cy),
             Align2::LEFT_CENTER,
             *slot_lbl,
-            FontId::proportional(10.8),
+            FontId::proportional(10.5),
             if is_shared { ACCENT } else { TEXT_MUTED },
         );
 
@@ -730,7 +833,7 @@ pub fn render_graph_gantt(ui: &mut Ui, aliasing_enabled: bool) {
                 bar.center(),
                 Align2::CENTER_CENTER,
                 res_name,
-                FontId::proportional(10.0),
+                FontId::proportional(9.8),
                 TEXT_PRIMARY,
             );
         }

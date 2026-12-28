@@ -1,25 +1,25 @@
-# FluidScale (`fluidscale-rs`) v0.1.0
+# FluidScale (`fluidscale-rs`) v0.2.0
 
 [![Windows CI](https://github.com/yhc904444-eng/fluidscale-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/yhc904444-eng/fluidscale-rs/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/yhc904444-eng/fluidscale-rs)](https://github.com/yhc904444-eng/fluidscale-rs/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0_(No_Claude)-orange.svg)](LICENSE)
 
 基于 **Rust + eframe/egui + wgpu (DX12 / Vulkan) + WGSL Compute Shader + Win32** 构建的净室原创（Clean-Room）Windows 屏幕空间超分与帧生成桌面应用。
 
-无需注入游戏进程，兼容反作弊；通过 `WDA_EXCLUDEFROMCAPTURE` + 置顶穿透覆盖层对窗口化 / 无边框游戏进行实时画质放大与丝滑补帧。
+无需注入游戏进程，兼容反作弊；通过 `WDA_EXCLUDEFROMCAPTURE` + 置顶穿透覆盖层对窗口化 / 无边框游戏进行实时画质放大与丝滑补帧。内置 **简体中文 / 繁體中文 / English / 日本語** 4 套完整语言包，可在界面左下角一键即时切换。
 
 ## 直接下载使用（Windows x64 便携版）
 
-从 [GitHub Releases](https://github.com/yhc904444-eng/fluidscale-rs/releases/latest) 下载 `FluidScale-v0.1.0-windows-x64.zip`，解压到任意目录后直接双击运行：
+从 [GitHub Releases](https://github.com/yhc904444-eng/fluidscale-rs/releases/latest) 下载 `FluidScale-v0.2.0-windows-x64.zip`，解压到任意目录后直接双击运行：
 
 - `FluidScale.exe`：独立桌面图形界面（无控制台黑窗；仅依赖 Windows 原生系统 DLL，无需安装额外运行库）。
 - `fluidscale-rs.exe`：命令行 + 覆盖层工作进程（支持 `benchmark` / `capture` / `demo` / `list-gpus` / `list-windows`）。
 
 ### 使用须知
 - **运行环境**：Windows 10 / 11 (x64)，支持 DirectX 12 或 Vulkan 的显卡驱动（NVIDIA / AMD / Intel 均可）。
-- **首次运行 SmartScreen 提示**：开源便携包未购买付费代码签名证书，首次双击若弹出“Windows 已保护你的电脑”，点击 **“更多信息” → “仍要运行”** 即可。
+- **首次运行 SmartScreen 提示**：开源/源码可用便携包未购买付费代码签名证书，首次双击若弹出“Windows 已保护你的电脑”，点击 **“更多信息” → “仍要运行”** 即可。
 - **配置保存位置**：默认保存在程序同目录 `config.toml`（方便绿色便携拷贝）；若解压至 `C:\Program Files` 等只读目录，会自动回退保存到 `%APPDATA%\FluidScale\config.toml`。
-- **界面语言**：当前桌面 UI 为简体中文（依赖 Windows 内置微软雅黑 / 黑体字体；英文版 Windows 如未安装中文补充字体，建议在系统设置中勾选简体中文语言包）。
+- **多语言与字体支持**：内置 `zh-CN`（简体中文）、`zh-TW`（繁體中文）、`en`（English）、`ja`（日本語）四套编译期校验语言包（源码位于 [`locales/`](locales/)），按当前语言自动优先匹配 Windows 原生字体（微软雅黑 / 微軟正黑體 / Yu Gothic / Segoe UI）并启用跨语种回退；如需自定义翻译，可在程序同目录创建 `locales/<code>.toml` 覆盖对应语言包。
 
 ## 核心架构与四大优化
 
@@ -53,7 +53,7 @@
 ### 常用命令
 
 ```powershell
-# 运行全部单元 + 实机 GPU 着色器 + 界面布局测试
+# 运行全部单元 + 语言包校验 + 实机 GPU 着色器 + 4 语言界面布局测试
 cargo test -- --nocapture
 
 # 编译 Release 发布版双产物 (target/release/FluidScale.exe + fluidscale-rs.exe)
@@ -63,6 +63,9 @@ cargo build --release --bins
 cargo run --release --bin fluidscale-rs -- benchmark --frames 40
 ```
 
-## 开源协议
+## 许可协议（MIT + No Claude / MITNC-1.0）
 
-基于 [MIT License](LICENSE) 开源。
+本项目采用 **[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)**（`SPDX-License-Identifier: LicenseRef-MITNC-1.0`，Source-Available 协议）：
+
+- 对除排除方以外的所有个人、社区与商业用户，授予与标准 MIT 协议完全一致的免费使用、修改、分发与商用权限。
+- 明确保留针对 **Anthropic, PBC** 及其关联实体、爬虫、模型与产品（包括但不限于 Claude 与 Claude Code）的一切权利，禁止其将本仓库代码、文档、配置与基准用于任何抓取、训练、微调、蒸馏或评估用途（含欧盟 DSM 指令第 4(3) 条 TDM 退出声明）。

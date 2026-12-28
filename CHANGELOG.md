@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.2.0 (2026-12-28)
+
+### 多语言包与许可协议更新
+- **4 语言完整本地化（i18n）**：新增 `简体中文 (zh-CN)`、`繁體中文 (zh-TW)`、`English (en)`、`日本語 (ja)` 四套强类型编译校验语言包（[`locales/`](locales/)），覆盖全部 5 大桌面页面、顶部状态栏、RenderGraph 显存复用示意图、覆写层消息与 Toast 提示；同时支持在程序目录放置 `locales/<code>.toml` 外部覆盖。
+- **侧边栏一键实时切换 + 跨语种字体栈**：左下角新增 `简中 / 繁中 / EN / 日本語` 即时切换控件并持久化至 `config.toml`（`language` 字段），按当前语言动态调整 Windows 原生字体优先级（微软雅黑 / 微軟正黑體 / Yu Gothic / Segoe UI）并自动多脚本回退，彻底杜绝繁/日文缺字方块。
+- **许可协议升级为 MITNC-1.0（MIT + No Claude）**：`LICENSE` 替换为完整 `MIT + NO CLAUDE License (MITNC-1.0)`（`LicenseRef-MITNC-1.0`），`Cargo.toml` 切换为 `license-file = "LICENSE"`。
+- **只读目录配置回退 + 4 语言布局测试**：包含此前合入的 `%APPDATA%\FluidScale\config.toml` 只读安装目录回退与 GitHub Actions Windows CI；无头布局测试扩展覆盖全部 4 种语言在 `1240×790` 与 `980×640` 下的零裁切校验。
+
 ## v0.1.0 (2026-11-26)
 
 ### 首次完整发布
